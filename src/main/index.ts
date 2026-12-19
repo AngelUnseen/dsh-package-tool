@@ -90,16 +90,21 @@ function registerIpc() {
 
 function createWindow() {
   mainWindow = new BrowserWindow({
-    width: 960,
+    title: 'dsh 内网应用打包工具',
+    width: 1000,
     height: 720,
-    minWidth: 860,
-    minHeight: 640,
+    // 固定尺寸：禁止用户拖拽缩放与最大化，避免布局在不同尺寸下出现滚动条
+    resizable: false,
+    maximizable: false,
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       contextIsolation: true,
       nodeIntegration: false
     }
   })
+
+  // 桌面打包工具不需要 File/Edit/View 菜单栏
+  mainWindow.setMenu(null)
 
   if (process.env.ELECTRON_RENDERER_URL) {
     mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL)

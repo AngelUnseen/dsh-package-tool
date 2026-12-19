@@ -1,124 +1,582 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { ClipboardEvent, KeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react'
 import { DEFAULT_CONFIG, type PackConfig, type PackProgress, type PackageType } from '../../shared/types'
+
+/* ------------------------------------------------------------------ */
+/* 常量                                                                 */
+/* ------------------------------------------------------------------ */
+
+type StringConfigKey = Exclude<keyof PackConfig, 'packageType'>
+type StageState = '' | 'active' | 'done' | 'fail'
+type LogLevel = 'info' | 'ok' | 'warn' | 'err'
+type StatusKind = 'idle' | 'building' | 'done'
+
+interface LogItem {
+  id: number
+  time: string
+  level: LogLevel
+  msg: string
+}
+
+interface TextFieldProps {
+  name: StringConfigKey
+  label: string
+  required?: boolean
+  value: string
+  onChange: (value: string) => void
+  placeholder?: string
+  mono?: boolean
+  readOnly?: boolean
+  state: 'ok' | 'error' | 'idle'
+  errorMessage?: string
+  /** 自定义输入区（例如输出目录的只读输入 + 浏览按钮） */
+  control?: ReactNode
+}
+
+const STAGES = [
+  '检查 dsh 版本是否存在',
+  '检查 Node.js 版本是否存在',
+  '下载 DSH',
+  '下载 Node.js',
+  '生成安装包'
+] as const
+
+const REQUIRED_FIELDS: StringConfigKey[] = [
+  'dshVersion',
+  'profile',
+  'loginUrl',
+  'authUrl',
+  'nodePackages',
+  'outputDir',
+  'installerVersion'
+]
+
+const FIELD_ERRORS: Partial<Record<StringConfigKey, string>> = {
+  dshVersion: '请填写 dsh 版本',
+  profile: '请填写 profile 环境名',
+  loginUrl: '请填写有效的 http(s) 地址',
+  authUrl: '请填写有效的 http(s) 地址',
+  nodePackages: '请填写 Node.js 版本',
+  outputDir: '请选择输出目录',
+  installerVersion: '请填写安装包版本'
+}
+
+const LEVEL_LABEL: Record<LogLevel, string> = {
+  info: 'INFO',
+  ok: 'OK',
+  warn: 'WARN',
+  err: 'ERROR'
+}
+
+const URL_RE = /^https?:\/\/\S+$/i
+const VERSION_RE = /^\S+$/
+
+const TYPE_CARDS: Array<{ value: PackageType; title: string; sub: string; icon: ReactNode }> = [
+  { value: 'windows-exe', title: 'Windows 安装包', sub: 'exe · x64 · NSIS 安装程序', icon: <IconMonitor /> },
+  { value: 'fangde-deb', title: '方德桌面安装包', sub: 'linux-x64.deb · 信创环境', icon: <IconShield /> }
+]
+
+/* ------------------------------------------------------------------ */
+/* 工具                                                                 */
+/* ------------------------------------------------------------------ */
+
+function isValidField(key: StringConfigKey, value: string): boolean {
+  const v = value.trim()
+  switch (key) {
+    case 'loginUrl':
+    case 'authUrl':
+      return URL_RE.test(v)
+    case 'dshVersion':
+    case 'installerVersion':
+      return VERSION_RE.test(v)
+    case 'profile':
+    case 'nodePackages':
+    case 'outputDir':
+      return v.length > 0
+    default:
+      return true
+  }
+}
+
+function fieldState(key: StringConfigKey, config: PackConfig): 'ok' | 'error' | 'idle' {
+  if (!REQUIRED_FIELDS.includes(key)) return 'idle'
+  return isValidField(key, config[key]) ? 'ok' : 'error'
+}
+
+function splitTags(raw: string): string[] {
+  return raw.split(/[,\n]+/).map((s) => s.trim()).filter(Boolean)
+}
+
+/** 后端 phase 缺少阶段语义时，按文本把进度映射到 5 个阶段 */
+function mapPhaseToStage(phase: string, message: string): number {
+  const text = `${phase} ${message}`.toLowerCase()
+  if (/dsh\s*版本|检查.{0,8}dsh|校验参数|校验/.test(text)) return 0
+  if (/node\.?js\s*版本|检查.{0,8}node/.test(text)) return 1
+  if (/下载.{0,8}dsh|dsh.{0,12}发行包/.test(text)) return 2
+  if (/下载.{0,8}node|node.{0,12}运行时/.test(text)) return 3
+  if (/生成安装包|构建安装包|组装|electron-builder|完成/.test(text)) return 4
+  return -1
+}
+
+function nowTime(): string {
+  const d = new Date()
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
+}
+
+/* ------------------------------------------------------------------ */
+/* 图标                                                                 */
+/* ------------------------------------------------------------------ */
+
+function IconCheck() {
+  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round"><path d="M5 12l5 5L19 7" /></svg>
+}
+function IconCross() {
+  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round"><path d="M6 6l12 12M18 6L6 18" /></svg>
+}
+function IconBolt() {
+  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinejoin="round"><path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z" /></svg>
+}
+function IconInfo() {
+  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="9" /><path d="M12 8v4M12 16h.01" /></svg>
+}
+function IconFolder() {
+  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2V7z" /></svg>
+}
+function IconBox() {
+  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M21 8l-9-5-9 5 9 5 9-5z" /><path d="M3 8v8l9 5 9-5V8" /><path d="M12 13v8" /></svg>
+}
+function IconMonitor() {
+  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"><rect x="3" y="4" width="18" height="13" rx="1.5" /><path d="M8 21h8M12 17v4" /></svg>
+}
+function IconShield() {
+  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="M4 5l8-3 8 3v9c0 4-3.5 6-8 7-4.5-1-8-3-8-7V5z" /><path d="M9 11l2 2 4-4" /></svg>
+}
+function IconSpinner() {
+  return <svg className="spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round"><path d="M12 3a9 9 0 1 0 9 9" /></svg>
+}
+/* ------------------------------------------------------------------ */
+/* 字段组件                                                             */
+/* ------------------------------------------------------------------ */
+
+function TextField({
+  name,
+  label,
+  required,
+  value,
+  onChange,
+  placeholder,
+  mono,
+  readOnly,
+  state,
+  errorMessage,
+  control
+}: TextFieldProps) {
+  return (
+    <div className={`field${state === 'ok' ? ' ok' : ''}${state === 'error' ? ' error' : ''}`} data-field={name}>
+      <label>{label}{required && <span className="req">*</span>}</label>
+      {control ?? (
+        <div className="input-wrap">
+          <input
+            className={`input${mono ? ' input-mono' : ''}`}
+            value={value}
+            placeholder={placeholder}
+            readOnly={readOnly}
+            onChange={(e) => onChange(e.target.value)}
+          />
+          {required && <span className="verified"><IconCheck /></span>}
+        </div>
+      )}
+      <span className="err-msg">{errorMessage}</span>
+    </div>
+  )
+}
+
+/* ------------------------------------------------------------------ */
+/* 主组件                                                               */
+/* ------------------------------------------------------------------ */
 
 export default function App() {
   const [config, setConfig] = useState<PackConfig>(DEFAULT_CONFIG)
-  const [progress, setProgress] = useState<PackProgress[]>([])
+  const [logs, setLogs] = useState<LogItem[]>([])
   const [packing, setPacking] = useState(false)
-  const [error, setError] = useState<string>('')
+  const [status, setStatus] = useState<StatusKind>('idle')
+  const [stageStates, setStageStates] = useState<StageState[]>(STAGES.map(() => ''))
+  const [completed, setCompleted] = useState(false)
+  const [resultPath, setResultPath] = useState('')
+  const [toast, setToast] = useState('')
+  const [shake, setShake] = useState(false)
+  const [pluginTags, setPluginTags] = useState<string[]>(() => splitTags(DEFAULT_CONFIG.pluginTargets))
+  const [pluginDraft, setPluginDraft] = useState('')
+
+  const logIdRef = useRef(0)
+  const eventCountRef = useRef(0)
+  const stageCursorRef = useRef(-1)
+  const logRef = useRef<HTMLDivElement>(null)
+  const pluginInputRef = useRef<HTMLInputElement>(null)
+  const toastTimer = useRef<number | undefined>(undefined)
+
+  const update = useCallback(<K extends keyof PackConfig>(key: K, value: PackConfig[K]) => {
+    setConfig((prev) => ({ ...prev, [key]: value }))
+  }, [])
+
+  const appendLog = useCallback((level: LogLevel, msg: string) => {
+    const item: LogItem = { id: ++logIdRef.current, time: nowTime(), level, msg }
+    setLogs((prev) => [...prev, item])
+  }, [])
+
+  const showToast = useCallback((text: string) => {
+    setToast(text)
+    window.clearTimeout(toastTimer.current)
+    toastTimer.current = window.setTimeout(() => setToast(''), 2400)
+  }, [])
+
+  /** 真实 onProgress：日志来自后端推送，阶段按 phase 文本（+顺序兜底）逐步点亮 */
+  const handleProgress = useCallback((p: PackProgress) => {
+    const level: LogLevel = p.level === 'success' ? 'ok' : p.level === 'error' ? 'err' : p.level
+    appendLog(level, p.message)
+
+    eventCountRef.current += 1
+    const ordinal = eventCountRef.current - 1
+    const hint = mapPhaseToStage(p.phase, p.message)
+    const next = Math.min(STAGES.length - 1, hint >= 0 ? Math.max(hint, ordinal) : ordinal)
+
+    if (next > stageCursorRef.current) {
+      stageCursorRef.current = next
+      setStageStates(STAGES.map((_, i) => (i < next ? 'done' : i === next ? 'active' : '')))
+    }
+    if (p.level === 'error') {
+      setStageStates((prev) => prev.map((s, i) => (i === stageCursorRef.current ? 'fail' : s)))
+    }
+  }, [appendLog])
 
   useEffect(() => {
     window.packApi.loadConfig().then((saved) => {
       if (saved) setConfig((prev) => ({ ...prev, ...saved }))
     })
-    const off = window.packApi.onProgress((p) => {
-      setProgress((list) => [...list, p])
-    })
-    return off
-  }, [])
+    return window.packApi.onProgress(handleProgress)
+  }, [handleProgress])
 
-  const update = useCallback(<K extends keyof PackConfig>(key: K, value: PackConfig[K]) => {
-    setConfig((prev) => ({ ...prev, [key]: value }))
-  }, [])
+  useEffect(() => {
+    const el = logRef.current
+    if (el) el.scrollTop = el.scrollHeight
+  }, [logs])
+
+  useEffect(() => {
+    const fromConfig = splitTags(config.pluginTargets)
+    setPluginTags((prev) =>
+      prev.length === fromConfig.length && prev.every((t, i) => t === fromConfig[i]) ? prev : fromConfig
+    )
+  }, [config.pluginTargets])
+
+  useEffect(() => () => window.clearTimeout(toastTimer.current), [])
+
+  const commitTags = useCallback((next: string[]) => {
+    const unique = Array.from(new Set(next))
+    setPluginTags(unique)
+    update('pluginTargets', unique.join(','))
+  }, [update])
 
   const chooseDir = async () => {
     const dir = await window.packApi.chooseOutputDir()
     if (dir) update('outputDir', dir)
   }
 
-  const save = async () => {
-    await window.packApi.saveConfig(config)
+  const pendingCount = useMemo(
+    () => REQUIRED_FIELDS.filter((key) => !isValidField(key, config[key])).length,
+    [config]
+  )
+  const allReady = pendingCount === 0
+
+  const artifactName = useMemo(() => {
+    const version = config.installerVersion.trim() || 'x.y.z'
+    const profile = config.profile.trim() || 'profile'
+    const ext = config.packageType === 'windows-exe' ? 'win-x64.exe' : 'linux-x64.deb'
+    return `dsh-${version}-${profile}-${ext}`
+  }, [config.installerVersion, config.profile, config.packageType])
+
+  const triggerShake = () => {
+    setShake(false)
+    window.setTimeout(() => setShake(true), 20)
+    window.setTimeout(() => setShake(false), 500)
   }
 
   const startPack = async () => {
-    setError('')
-    setProgress([])
+    if (packing) return
+    if (!allReady) {
+      triggerShake()
+      showToast('请先完善标记为「待完善」的必填项')
+      return
+    }
+
     setPacking(true)
+    setStatus('building')
+    setCompleted(false)
+    setResultPath('')
+    setLogs([])
+    eventCountRef.current = 0
+    stageCursorRef.current = -1
+    setStageStates(STAGES.map(() => ''))
+    appendLog('info', '初始化构建任务…')
+    appendLog('info', `目标平台：${config.packageType === 'windows-exe' ? 'Windows exe (x64)' : '方德 linux-x64.deb'}`)
+
     try {
       const result = await window.packApi.startPack(config)
-      if (!result.ok) setError(result.error ?? '打包失败')
+      if (!result.ok) {
+        setStageStates((prev) => prev.map((s, i) => (i === stageCursorRef.current ? 'fail' : s)))
+        setStatus('idle')
+        appendLog('err', result.error ?? '打包失败')
+        showToast(result.error ?? '打包失败')
+      } else {
+        setStageStates(STAGES.map(() => 'done'))
+        setStatus('done')
+        setCompleted(true)
+        setResultPath(`${config.outputDir}\\${artifactName}`)
+        appendLog('ok', '安装包已生成至输出目录')
+        showToast('打包完成，安装包已生成')
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      setStageStates((prev) => prev.map((s, i) => (i === stageCursorRef.current ? 'fail' : s)))
+      setStatus('idle')
+      appendLog('err', message)
+      showToast(message)
     } finally {
       setPacking(false)
     }
   }
 
-  const last = progress[progress.length - 1]
+  /* 标签输入 */
+  const onPluginKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Enter' || e.key === ',') {
+      e.preventDefault()
+      commitTags([...pluginTags, ...splitTags(pluginDraft)])
+      setPluginDraft('')
+    } else if (e.key === 'Backspace' && !pluginDraft && pluginTags.length) {
+      commitTags(pluginTags.slice(0, -1))
+    }
+  }
+  const onPluginBlur = () => {
+    if (pluginDraft.trim()) {
+      commitTags([...pluginTags, ...splitTags(pluginDraft)])
+      setPluginDraft('')
+    }
+  }
+  const onPluginPaste = (e: ClipboardEvent<HTMLInputElement>) => {
+    const text = e.clipboardData.getData('text')
+    if (/[,\n]/.test(text)) {
+      e.preventDefault()
+      commitTags([...pluginTags, ...splitTags(`${pluginDraft},${text}`)])
+      setPluginDraft('')
+    }
+  }
+  const removeTag = (idx: number) => commitTags(pluginTags.filter((_, i) => i !== idx))
+  const focusPluginInput = (e: ReactMouseEvent<HTMLDivElement>) => {
+    if (!(e.target as HTMLElement).closest('.tag-x')) pluginInputRef.current?.focus()
+  }
 
-  return (
-    <div className="app">
-      <header className="header">
-        <h1>dsh 内网离线打包工具</h1>
-        <p className="subtitle">配置参数，一键产出可在内网离线安装的 dsh 桌面应用</p>
-      </header>
-
-      <div className="body">
-        <section className="form">
-          <Field label="dsh 版本" hint="要打包的 DSH 发行版本">
-            <input value={config.dshVersion} onChange={(e) => update('dshVersion', e.target.value)} placeholder="例如 0.2.2" />
-          </Field>
-          <Field label="内网登录页地址" hint="未登录时应用窗口加载的页面">
-            <input value={config.loginUrl} onChange={(e) => update('loginUrl', e.target.value)} placeholder="http://10.0.0.5:8080/login" />
-          </Field>
-          <Field label="内网鉴权接口地址" hint="启动时请求，200 放行 / 401 跳登录">
-            <input value={config.authUrl} onChange={(e) => update('authUrl', e.target.value)} placeholder="http://10.0.0.5:8080/api/v1/auth/me" />
-          </Field>
-          <Field label="nodejs 包" hint="随包固化的 npm 依赖，逗号或换行分隔">
-            <textarea value={config.nodePackages} onChange={(e) => update('nodePackages', e.target.value)} rows={3} placeholder="pkg-a@1.0.0, pkg-b@2.0.0" />
-          </Field>
-          <Field label="插件安装目标" hint="dsh plugin add 的安装目标，每行一个">
-            <textarea value={config.pluginTargets} onChange={(e) => update('pluginTargets', e.target.value)} rows={3} placeholder="@team/plugin-a@1.0.0" />
-          </Field>
-          <Field label="profile" hint="dsh --profile 使用的环境名">
-            <input value={config.profile} onChange={(e) => update('profile', e.target.value)} />
-          </Field>
-          <Field label="包类型" hint="目标操作系统">
-            <select value={config.packageType} onChange={(e) => update('packageType', e.target.value as PackageType)}>
-              <option value="windows-exe">Windows exe（x64）</option>
-              <option value="fangde-deb">方德桌面 linux-x64.deb</option>
-            </select>
-          </Field>
-          <Field label="输出目录" hint="安装包产出位置">
-            <div className="dir-row">
-              <input value={config.outputDir} readOnly placeholder="选择输出目录" />
-              <button type="button" className="btn-ghost" onClick={chooseDir}>选择…</button>
-            </div>
-          </Field>
-
-          <div className="actions">
-            <button type="button" className="btn-ghost" onClick={save}>保存配置</button>
-            <button type="button" className="btn-primary" onClick={startPack} disabled={packing}>
-              {packing ? '打包中…' : '开始打包'}
-            </button>
-          </div>
-        </section>
-
-        <section className="panel">
-          <h2>打包进度</h2>
-          <div className="progress-bar">
-            <div className="progress-fill" style={{ width: `${last?.percent ?? 0}%` }} />
-          </div>
-          <p className="progress-phase">{last ? `${last.phase} · ${last.percent}%` : '尚未开始'}</p>
-          {error && <p className="error">{error}</p>}
-          <ul className="log">
-            {progress.map((p, i) => (
-              <li key={i} className={`log-${p.level}`}>
-                <span className="log-phase">{p.phase}</span>
-                <span>{p.message}</span>
-              </li>
-            ))}
-          </ul>
-        </section>
-      </div>
-    </div>
+  const textField = (key: StringConfigKey, label: string, placeholder: string, extra?: Partial<TextFieldProps>) => (
+    <TextField
+      name={key}
+      label={label}
+      required
+      mono={key !== 'profile'}
+      value={config[key]}
+      onChange={(value) => update(key, value)}
+      placeholder={placeholder}
+      state={fieldState(key, config)}
+      errorMessage={FIELD_ERRORS[key]}
+      {...extra}
+    />
   )
-}
 
-function Field({ label, hint, children }: { label: string; hint: string; children: React.ReactNode }) {
+  const statusLabel = status === 'building' ? '构建中' : status === 'done' ? '已完成' : '待机'
+
   return (
-    <label className="field">
-      <span className="field-label">{label}</span>
-      <span className="field-hint">{hint}</span>
-      {children}
-    </label>
+    <>
+      <div className="window">
+        {/* Header */}
+        <div className="header">
+          <div className="brand-mark"><IconBox /></div>
+          <div><h1>dsh 内网应用打包工具</h1></div>
+        </div>
+
+        {/* 主体：左表单 + 右控制台 */}
+        <div className="main">
+          <div className="form-surface">
+            <div className="form-scroll">
+              {/* 基础信息 */}
+              <section className="section">
+                <div className="type-grid" role="radiogroup" aria-label="包类型">
+                  {TYPE_CARDS.map((card) => {
+                    const selected = config.packageType === card.value
+                    return (
+                      <div
+                        key={card.value}
+                        className={`type-card${selected ? ' selected' : ''}`}
+                        role="radio"
+                        aria-checked={selected}
+                        tabIndex={0}
+                        onClick={() => update('packageType', card.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault()
+                            update('packageType', card.value)
+                          }
+                        }}
+                      >
+                        <div className="tc-icon">{card.icon}</div>
+                        <div><strong>{card.title}</strong><div className="tc-sub">{card.sub}</div></div>
+                        <span className="tc-check"><IconCheck /></span>
+                      </div>
+                    )
+                  })}
+                </div>
+                <div className="field-grid" style={{ marginTop: 16 }}>
+                  {textField('dshVersion', 'dsh 版本', '例如 0.2.2')}
+                  {textField('profile', 'profile 环境名', '例如 web')}
+                </div>
+              </section>
+
+              {/* 鉴权配置 */}
+              <section className="section">
+                <div className="field-grid">
+                  {textField('loginUrl', '登录页', 'http://10.0.0.5:8080/login')}
+                  {textField('authUrl', '鉴权接口', 'http://10.0.0.5:8080/api/auth/me')}
+                </div>
+              </section>
+
+              {/* 依赖与插件 */}
+              <section className="section">
+                <div className="field-grid one-col">
+                  {textField('nodePackages', 'Node.js 版本', '例如 20.19.0', { mono: true })}
+                  <div className="field" data-field="pluginTargets">
+                    <label>挂载插件</label>
+                    <div className="tag-input" onClick={focusPluginInput}>
+                      {pluginTags.map((tag, i) => (
+                        <span className="tag" key={`${tag}-${i}`}>
+                          {tag}
+                          <span
+                            className="tag-x"
+                            role="button"
+                            tabIndex={0}
+                            aria-label={`移除 ${tag}`}
+                            onClick={(e) => { e.stopPropagation(); removeTag(i) }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault()
+                                e.stopPropagation()
+                                removeTag(i)
+                              }
+                            }}
+                          >
+                            <IconCross />
+                          </span>
+                        </span>
+                      ))}
+                      <input
+                        ref={pluginInputRef}
+                        className="tag-input__field"
+                        value={pluginDraft}
+                        placeholder="输入插件名后回车添加，例如 @team/auth-guard@1.0.0"
+                        onChange={(e) => setPluginDraft(e.target.value)}
+                        onKeyDown={onPluginKeyDown}
+                        onBlur={onPluginBlur}
+                        onPaste={onPluginPaste}
+                      />
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              {/* 输出设置 */}
+              <section className="section">
+                <div className="field-grid one-col">
+                  {textField('outputDir', '输出目录', '选择安装包产出位置', {
+                    control: (
+                      <div className="dir-row">
+                        <input className="input input-mono" value={config.outputDir} placeholder="选择安装包产出位置" readOnly />
+                        <button type="button" className="btn-browse" onClick={chooseDir}><IconFolder />浏览</button>
+                      </div>
+                    )
+                  })}
+                  {textField('installerVersion', '安装包版本', '例如 1.0.0', { mono: true })}
+                </div>
+              </section>
+            </div>
+
+            {/* 底部操作栏 */}
+            <div className="form-actions">
+              <span className="gate-hint">
+                {allReady ? (
+                  <><IconBox />产物预览 <b className="ap-name">{artifactName}</b></>
+                ) : (
+                  <><IconInfo />还有 <b>{pendingCount}</b> 项必填待完善</>
+                )}
+              </span>
+              <span className="spacer" />
+              <button
+                type="button"
+                className={`btn btn-primary${packing ? ' running' : ''}${shake ? ' shake' : ''}`}
+                onClick={startPack}
+                disabled={packing}
+              >
+                {packing ? <IconSpinner /> : <IconBolt />}
+                <span>{packing ? '打包中…' : completed ? '重新打包' : '开始打包'}</span>
+              </button>
+            </div>
+          </div>
+
+          {/* 控制台 */}
+          <aside className="console">
+            <div className="console-head">
+              <h2>控制台</h2>
+              <span className={`status-pill${status === 'building' ? ' building' : status === 'done' ? ' done' : ''}`}>{statusLabel}</span>
+            </div>
+
+            <div className="console-scroll">
+              <div className="cblock">
+                <ol className="stages">
+                  {STAGES.map((name, i) => (
+                    <li key={name} className={stageStates[i]}>
+                      <span className="st-dot">
+                        {stageStates[i] === 'done' ? <IconCheck /> : stageStates[i] === 'fail' ? <IconCross /> : null}
+                      </span>
+                      <span className="st-name">{name}</span>
+                    </li>
+                  ))}
+                </ol>
+              </div>
+            </div>
+
+            <div className="cblock log-block">
+              <div className="cblock-title">运行日志</div>
+              <div className="log-wrap" ref={logRef}>
+                {logs.length === 0 ? (
+                  <div className="log-empty">// 尚无任务日志，点击「开始打包」运行</div>
+                ) : (
+                  logs.map((line) => (
+                    <div className={`log-line ${line.level}`} key={line.id}>
+                      <span className="t">{line.time}</span>
+                      <span className="lv">{LEVEL_LABEL[line.level]}</span>
+                      <span className="msg">{line.msg}</span>
+                    </div>
+                  ))
+                )}
+              </div>
+              <div className={`result-banner${completed ? ' show' : ''}`}>
+                <IconCheck />
+                <div className="rb-txt"><strong>安装包生成完成</strong><span>{resultPath}</span></div>
+              </div>
+            </div>
+          </aside>
+        </div>
+      </div>
+
+      <div className={`toast${toast ? ' show' : ''}`}>
+        <IconCheck />
+        <span>{toast}</span>
+      </div>
+    </>
   )
 }
