@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ClipboardEvent, KeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react'
 import { DEFAULT_CONFIG, type PackConfig, type PackProgress, type PackageType } from '../../shared/types'
+import { NODE_MIN_VERSION, atLeastVersion } from '../../shared/constants'
 
 /* ------------------------------------------------------------------ */
 /* 常量                                                                 */
@@ -56,7 +57,7 @@ const FIELD_ERRORS: Partial<Record<StringConfigKey, string>> = {
   profile: '请填写 profile 环境名',
   loginUrl: '请填写有效的 http(s) 地址',
   authUrl: '请填写有效的 http(s) 地址',
-  nodePackages: '请填写 Node.js 版本',
+  nodePackages: `请填写 Node.js 版本（≥${NODE_MIN_VERSION}）`,
   outputDir: '请选择输出目录',
   installerVersion: '请填写安装包版本'
 }
@@ -70,6 +71,15 @@ const LEVEL_LABEL: Record<LogLevel, string> = {
 
 const URL_RE = /^https?:\/\/\S+$/i
 const VERSION_RE = /^\S+$/
+
+/** 主进程推送的稳定 phase 标识 → 时间线步骤索引 */
+const PHASE_TO_STAGE: Record<string, number> = {
+  'check-dsh': 0,
+  'check-node': 1,
+  'download-dsh': 2,
+  'download-node': 3,
+  'build-installer': 4
+}
 
 const TYPE_CARDS: Array<{ value: PackageType; title: string; sub: string; icon: ReactNode }> = [
   { value: 'windows-exe', title: 'Windows 安装包', sub: 'exe · x64 · NSIS 安装程序', icon: <IconMonitor /> },
@@ -89,8 +99,9 @@ function isValidField(key: StringConfigKey, value: string): boolean {
     case 'dshVersion':
     case 'installerVersion':
       return VERSION_RE.test(v)
-    case 'profile':
     case 'nodePackages':
+      return VERSION_RE.test(v) && atLeastVersion(v, NODE_MIN_VERSION)
+    case 'profile':
     case 'outputDir':
       return v.length > 0
     default:
@@ -105,17 +116,6 @@ function fieldState(key: StringConfigKey, config: PackConfig): 'ok' | 'error' | 
 
 function splitTags(raw: string): string[] {
   return raw.split(/[,\n]+/).map((s) => s.trim()).filter(Boolean)
-}
-
-/** 后端 phase 缺少阶段语义时，按文本把进度映射到 5 个阶段 */
-function mapPhaseToStage(phase: string, message: string): number {
-  const text = `${phase} ${message}`.toLowerCase()
-  if (/dsh\s*版本|检查.{0,8}dsh|校验参数|校验/.test(text)) return 0
-  if (/node\.?js\s*版本|检查.{0,8}node/.test(text)) return 1
-  if (/下载.{0,8}dsh|dsh.{0,12}发行包/.test(text)) return 2
-  if (/下载.{0,8}node|node.{0,12}运行时/.test(text)) return 3
-  if (/生成安装包|构建安装包|组装|electron-builder|完成/.test(text)) return 4
-  return -1
 }
 
 function nowTime(): string {
@@ -210,7 +210,6 @@ export default function App() {
   const [pluginDraft, setPluginDraft] = useState('')
 
   const logIdRef = useRef(0)
-  const eventCountRef = useRef(0)
   const stageCursorRef = useRef(-1)
   const logRef = useRef<HTMLDivElement>(null)
   const pluginInputRef = useRef<HTMLInputElement>(null)
@@ -231,19 +230,15 @@ export default function App() {
     toastTimer.current = window.setTimeout(() => setToast(''), 2400)
   }, [])
 
-  /** 真实 onProgress：日志来自后端推送，阶段按 phase 文本（+顺序兜底）逐步点亮 */
+  /** 真实 onProgress：日志来自后端推送，阶段按稳定 phase 标识直映点亮 */
   const handleProgress = useCallback((p: PackProgress) => {
     const level: LogLevel = p.level === 'success' ? 'ok' : p.level === 'error' ? 'err' : p.level
     appendLog(level, p.message)
 
-    eventCountRef.current += 1
-    const ordinal = eventCountRef.current - 1
-    const hint = mapPhaseToStage(p.phase, p.message)
-    const next = Math.min(STAGES.length - 1, hint >= 0 ? Math.max(hint, ordinal) : ordinal)
-
-    if (next > stageCursorRef.current) {
-      stageCursorRef.current = next
-      setStageStates(STAGES.map((_, i) => (i < next ? 'done' : i === next ? 'active' : '')))
+    const hint = PHASE_TO_STAGE[p.phase]
+    if (hint !== undefined && hint > stageCursorRef.current) {
+      stageCursorRef.current = hint
+      setStageStates(STAGES.map((_, i) => (i < hint ? 'done' : i === hint ? 'active' : '')))
     }
     if (p.level === 'error') {
       setStageStates((prev) => prev.map((s, i) => (i === stageCursorRef.current ? 'fail' : s)))
@@ -314,7 +309,6 @@ export default function App() {
     setCompleted(false)
     setResultPath('')
     setLogs([])
-    eventCountRef.current = 0
     stageCursorRef.current = -1
     setStageStates(STAGES.map(() => ''))
     appendLog('info', '初始化构建任务…')

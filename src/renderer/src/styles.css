@@ -375,15 +375,3 @@ body {
 /* shake for invalid */
 @keyframes shake { 0%,100%{transform:translateX(0)} 20%{transform:translateX(-6px)} 40%{transform:translateX(6px)} 60%{transform:translateX(-4px)} 80%{transform:translateX(4px)} }
 .shake { animation: shake .45s ease; }
-
-/* 桌面应用：始终保持左右分栏，窄屏只温和收窄，不做堆叠 */
-@media (max-width: 1180px) {
-  .main { grid-template-columns: minmax(0, 1fr) 312px; }
-  .form-scroll { padding: 4px 20px 8px; }
-  .form-actions { padding: 12px 20px; }
-  .header { padding: 12px 20px; }
-  .console-head, .cblock { padding-left: 16px; padding-right: 16px; }
-}
-@media (max-width: 1000px) {
-  .main { grid-template-columns: minmax(0, 1fr) 288px; }
-}

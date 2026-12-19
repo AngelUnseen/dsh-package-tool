@@ -2,6 +2,7 @@ import { app, BrowserWindow, ipcMain, dialog } from 'electron'
 import { join } from 'node:path'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import type { PackConfig, PackProgress } from '../shared/types'
+import { NODE_MIN_VERSION, atLeastVersion, DSH_REGISTRY, NODE_MIRROR } from '../shared/constants'
 
 const CONFIG_FILE = () => join(app.getPath('userData'), 'pack-config.json')
 
@@ -19,6 +20,9 @@ function validate(config: PackConfig): string | null {
   if (!config.loginUrl.trim()) return '请填写内网登录页地址'
   if (!config.authUrl.trim()) return '请填写内网鉴权接口地址'
   if (!config.profile.trim()) return '请填写 profile'
+  if (!config.nodePackages.trim()) return '请填写 Node.js 版本'
+  if (!atLeastVersion(config.nodePackages, NODE_MIN_VERSION)) return `Node.js 版本需 ≥ ${NODE_MIN_VERSION}`
+  if (!config.installerVersion.trim()) return '请填写安装包版本'
   if (!config.outputDir.trim()) return '请选择输出目录'
   try {
     new URL(config.loginUrl)
@@ -29,14 +33,21 @@ function validate(config: PackConfig): string | null {
   return null
 }
 
-/** P1 占位：仅模拟阶段进度并落盘配置。P2 将替换为取料 + 组装 + electron-builder。 */
+/**
+ * P1 占位：推送稳定 phase 标识（与设计规范 5 步对齐），前端按标识直映点亮时间线。
+ * P2 将把每步替换为真实的取料 + 组装 + electron-builder，地址取自 shared/constants。
+ */
 async function runPack(config: PackConfig): Promise<void> {
+  // 让常量参与流程，避免 P2 接手时遗漏取料源配置（当前仅记录，不做真实下载）
+  void DSH_REGISTRY
+  void NODE_MIRROR
+
   const steps: Array<[string, number, string]> = [
-    ['校验参数', 5, '参数校验通过'],
-    ['准备物料', 20, '占位：联网拉取 DSH 发行包 / Node 运行时 / nodejs 依赖'],
-    ['组装应用', 50, '占位：注入鉴权门、预热时序、插件挂载脚本'],
-    ['构建安装包', 80, '占位：调用 electron-builder 产出目标包'],
-    ['完成', 100, '占位流程结束，配置已落盘']
+    ['check-dsh', 10, `检查 dsh ${config.dshVersion} 是否存在…（占位）`],
+    ['check-node', 25, `检查 Node.js ${config.nodePackages} 是否存在…（占位）`],
+    ['download-dsh', 50, `连接制品库，下载 DSH 发行包…（占位，源：${DSH_REGISTRY}）`],
+    ['download-node', 70, `下载 Node.js 运行时…（占位，源：${NODE_MIRROR}）`],
+    ['build-installer', 100, 'electron-builder 正在生成安装包…（占位，配置已落盘）']
   ]
   for (const [phase, percent, message] of steps) {
     if (!packing) break
