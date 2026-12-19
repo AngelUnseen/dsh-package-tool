@@ -2,6 +2,9 @@
 export const DSH_REGISTRY = 'https://registry.npmmirror.com'
 export const NODE_MIRROR = 'https://npmmirror.com/mirrors/node/'
 export const DSH_PACKAGE = '@deepseek-ai/dsh'
+/** 插件安装用的 pnpm 版本，随包固化，不取用户 PATH 上的 pnpm */
+export const PNPM_PACKAGE = 'pnpm'
+export const PNPM_VERSION = '12.30.1'
 
 /** DSH 0.2.2+ 要求宿主 Node >= 24.9.0；低于此版本打进包会导致应用起不来 */
 export const NODE_MIN_VERSION = '24.9.0'

@@ -1,8 +1,18 @@
 import { app, BrowserWindow, ipcMain, dialog } from 'electron'
 import { join } from 'node:path'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import type { PackConfig, PackProgress } from '../shared/types'
-import { NODE_MIN_VERSION, atLeastVersion, DSH_REGISTRY, NODE_MIRROR } from '../shared/constants'
+import { NODE_MIN_VERSION, atLeastVersion } from '../shared/constants'
+import {
+  checkDshVersion,
+  checkNodeVersion,
+  fetchDshAndPnpm,
+  fetchNodeRuntime,
+  archiveResources
+} from './pack/materials'
+import { assembleApp } from './pack/assemble'
+import { buildInstaller } from './pack/builder'
 
 const CONFIG_FILE = () => join(app.getPath('userData'), 'pack-config.json')
 
@@ -12,8 +22,6 @@ let packing = false
 function emit(progress: PackProgress) {
   mainWindow?.webContents.send('pack:progress', progress)
 }
-
-const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 function validate(config: PackConfig): string | null {
   if (!config.dshVersion.trim()) return '请填写 dsh 版本'
@@ -33,26 +41,50 @@ function validate(config: PackConfig): string | null {
   return null
 }
 
-/**
- * P1 占位：推送稳定 phase 标识（与设计规范 5 步对齐），前端按标识直映点亮时间线。
- * P2 将把每步替换为真实的取料 + 组装 + electron-builder，地址取自 shared/constants。
- */
+/** P2：真实取料 + 组装 + electron-builder。推送稳定 phase 标识，前端按标识点亮 5 步时间线。 */
 async function runPack(config: PackConfig): Promise<void> {
-  // 让常量参与流程，避免 P2 接手时遗漏取料源配置（当前仅记录，不做真实下载）
-  void DSH_REGISTRY
-  void NODE_MIRROR
+  const stagingDir = await mkdtemp(join(tmpdir(), 'dsh-pack-'))
+  let phase = 'check-dsh'
+  let percent = 0
+  const log = (message: string) => emit({ phase, percent, message, level: 'info' })
 
-  const steps: Array<[string, number, string]> = [
-    ['check-dsh', 10, `检查 dsh ${config.dshVersion} 是否存在…（占位）`],
-    ['check-node', 25, `检查 Node.js ${config.nodePackages} 是否存在…（占位）`],
-    ['download-dsh', 50, `连接制品库，下载 DSH 发行包…（占位，源：${DSH_REGISTRY}）`],
-    ['download-node', 70, `下载 Node.js 运行时…（占位，源：${NODE_MIRROR}）`],
-    ['build-installer', 100, 'electron-builder 正在生成安装包…（占位，配置已落盘）']
-  ]
-  for (const [phase, percent, message] of steps) {
-    if (!packing) break
-    emit({ phase, percent, message, level: percent === 100 ? 'success' : 'info' })
-    await wait(400)
+  try {
+    phase = 'check-dsh'
+    percent = 10
+    log(`检查 dsh ${config.dshVersion} 是否存在…`)
+    await checkDshVersion(config.dshVersion)
+
+    phase = 'check-node'
+    percent = 20
+    log(`检查 Node.js ${config.nodePackages} 运行时是否存在…`)
+    await checkNodeVersion(config.nodePackages, process.platform)
+
+    phase = 'download-dsh'
+    percent = 35
+    log('连接 npmmirror，下载 DSH 发行包、依赖与 pnpm…')
+    await fetchDshAndPnpm(config.dshVersion, stagingDir, log)
+
+    phase = 'download-node'
+    percent = 55
+    log('下载 Node.js 运行时并解压…')
+    await fetchNodeRuntime(config.nodePackages, process.platform, stagingDir, log)
+
+    phase = 'build-installer'
+    percent = 80
+    log('组装鉴权门、预热时序与插件挂载入口…')
+    await archiveResources(stagingDir, log)
+    await assembleApp(stagingDir, config, log)
+    const outputs = await buildInstaller(stagingDir, config, log)
+
+    percent = 100
+    emit({
+      phase: 'build-installer',
+      percent,
+      message: `打包完成：${outputs.join('、')}`,
+      level: 'success'
+    })
+  } finally {
+    await rm(stagingDir, { recursive: true, force: true })
   }
 }
 

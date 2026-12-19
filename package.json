@@ -18,6 +18,7 @@
     ]
   },
   "dependencies": {
+    "electron-builder": "^24.13.3",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
   },
@@ -27,7 +28,6 @@
     "@types/react-dom": "^18.3.1",
     "@vitejs/plugin-react": "^4.3.4",
     "electron": "^30.5.1",
-    "electron-builder": "^24.13.3",
     "electron-vite": "^2.3.0",
     "typescript": "^5.7.2",
     "vite": "^5.4.11"
@@ -39,7 +39,10 @@
       "output": "release"
     },
     "files": [
-      "out/**/*"
+      "out/**/*",
+      "templates/**/*",
+      "node_modules/**/*",
+      "package.json"
     ],
     "win": {
       "target": "nsis"

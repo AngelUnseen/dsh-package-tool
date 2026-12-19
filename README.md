@@ -44,10 +44,12 @@ pnpm dist          # 构建并打出打包工具自身的安装包
 
 ```
 src/
-  main/       主进程：IPC、取料、组装、调用 electron-builder
-  preload/    预加载桥：向渲染进程暴露 packApi
-  shared/     主进程与渲染进程共享类型
-  renderer/   渲染进程：参数表单 + 进度面板（React）
+  main/          主进程：IPC、流水线编排
+    pack/        materials（取料）/ assemble（模板注入）/ builder（electron-builder）
+  preload/       预加载桥：向渲染进程暴露 packApi
+  shared/        主进程与渲染进程共享类型与常量
+  renderer/      渲染进程：参数表单 + 进度面板（React）
+templates/app/   生成的应用模板：鉴权门 + dsh web 预热 + 插件挂载入口
 ```
 
 ## 七项打包参数
@@ -62,10 +64,17 @@ src/
 | profile | `dsh --profile` 使用的环境名 |
 | 包类型 | Windows exe（x64）/ 方德 linux-x64.deb（electron-builder `linux` + `target: deb` + `arch: x64`） |
 
+### P2 实现说明与已知阻塞
+
+- 取料：npmmirror 下载 Node 24.9.0（zip / tar.xz，用系统 `tar.exe` 解压）+ `npm install` DSH 0.2.2-rc.5 与 pnpm 12.30.1，并补跑 pnpm `install.js` 生成原生二进制（保证员工机离线装插件）。
+- 物料以单个压缩包随安装包分发，生成的应用首次启动时解压到应用私有目录；避免安装器逐文件复制大量 EXE。
+- 生成应用模板在 `templates/app/`：先显示加载页 → 解压 → 显示企业登录页 → 并行预热本机 `dsh web`（`127.0.0.1:3080`）→ 登录通过直接导航；`DSH_HOME` 隔离、退出级联终止子进程、插件安装通过 `runCli({ packageManager })` 注入随包运行时。
+- **阻塞**：本机 Windows 实时防护会在 electron-builder 复制大二进制（node.exe / pnpm 原生 exe / 物料压缩包）时持续锁定文件，反复 `EBUSY`；重试、换临时输出目录、合并为单压缩包均未绕过。换一台未启用实时扫描的构建机或加杀毒排除目录后再跑完整打包；取料与组装两段已单独验证通过。
+
 ## 实施阶段
 
 - [x] P1 GUI 骨架：表单 + 配置落盘 + 主进程占位进度
-- [ ] P2 取料与组装：联网拉 DSH/Node/依赖，按包类型产出安装包
+- [ ] P2 取料与组装：取料/组装/打包流水线代码已落地，端到端冒烟验证中（本机 electron-builder 复制大文件时反复 EBUSY，见下）
 - [ ] P3 守卫层：鉴权门 + dsh web 预热 + 级联清理（写入生成的应用模板）
 - [ ] P4 插件挂载：安装后从内网私服 `dsh plugin add`
 - [ ] P5 方德真机验证
