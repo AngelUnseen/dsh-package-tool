@@ -427,7 +427,7 @@ export default function App() {
                   })}
                 </div>
                 <div className="field-grid" style={{ marginTop: 16 }}>
-                  {textField('dshVersion', 'dsh 版本', '例如 0.2.2')}
+                  {textField('dshVersion', 'dsh 版本', '例如 0.2.2-rc.5')}
                   {textField('profile', 'profile 环境名', '例如 web')}
                 </div>
               </section>
@@ -472,7 +472,7 @@ export default function App() {
                         ref={pluginInputRef}
                         className="tag-input__field"
                         value={pluginDraft}
-                        placeholder="输入插件名后回车添加，例如 @team/auth-guard@1.0.0"
+                        placeholder="输入插件名后回车添加，可带 --registry=<内网私服地址>"
                         onChange={(e) => setPluginDraft(e.target.value)}
                         onKeyDown={onPluginKeyDown}
                         onBlur={onPluginBlur}

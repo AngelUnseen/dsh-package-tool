@@ -75,6 +75,10 @@ src/
 
 | 参数 | 值 / 状态 |
 | --- | --- |
-| 目标 DSH 版本 | **0.2.2-rc.5**（已冻结；核实其 `engines.node >=24.9.0`，与我们的 Node 下限一致） |
-| 取料源 | **npmmirror 默认**：DSH 走 `registry.npmmirror.com`、Node 走 `npmmirror.com/mirrors/node/`，代码常量可改（已冻结） |
-| profile 名 / 插件目标清单 / 登录页与鉴权接口 URL / 内网私服地址 / web 端口 / 方德发行版基线 | 待用户提供；变更会触发 P2–P5 返工 |
+| 目标 DSH 版本 | **0.2.2-rc.5**（核实 `engines.node >=24.9.0`） |
+| 取料源 | **npmmirror 默认**：DSH 走 `registry.npmmirror.com`、Node 走 `npmmirror.com/mirrors/node/`，代码常量可改 |
+| profile | **pmx** |
+| 插件目标 | **dsh-mcp-connector**（测试用；需要私服时在目标后直接带 `--registry=<内网私服地址>`，不新增 UI 字段） |
+| 登录页 / 鉴权接口 | `http://10.20.8.15:8080/login` / `http://10.20.8.15:8080/api/v1/auth/me`（用户已提供，按环境换地址需重新打包） |
+| web 端口 | **默认 3080**（`127.0.0.1:3080`，来自 dsh-web-app 配置；代码常量 `DSH_WEB_PORT`，非 UI 字段） |
+| 方德发行版基线 | 不指定具体发行版，按通用 **linux-x64.deb** 产出；真机适配留到 P5 |

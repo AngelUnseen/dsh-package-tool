@@ -22,12 +22,12 @@ export interface PackProgress {
 }
 
 export const DEFAULT_CONFIG: PackConfig = {
-  dshVersion: '0.2.2',
+  dshVersion: '0.2.2-rc.5',
   loginUrl: 'http://10.20.8.15:8080/login',
   authUrl: 'http://10.20.8.15:8080/api/v1/auth/me',
   nodePackages: '24.9.0',
-  pluginTargets: '@team/auth-guard@1.0.0',
-  profile: 'web',
+  pluginTargets: 'dsh-mcp-connector',
+  profile: 'pmx',
   packageType: 'windows-exe',
   outputDir: 'D:\\pack-output',
   installerVersion: '1.0.0'
