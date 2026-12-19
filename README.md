@@ -25,7 +25,9 @@ pnpm build         # 构建主进程/预加载/渲染进程到 out/
 pnpm dist          # 构建并打出打包工具自身的安装包
 ```
 
-> 调试提示：若启动时报 `Cannot read properties of undefined (reading 'whenReady')`，通常是环境里设置了 `ELECTRON_RUN_AS_NODE=1`。启动前先清除该变量（Windows PowerShell：`$env:ELECTRON_RUN_AS_NODE=$null`）。
+> 调试提示 1：若启动时报 `Cannot read properties of undefined (reading 'whenReady')`，通常是环境里设置了 `ELECTRON_RUN_AS_NODE=1`。启动前先清除该变量（Windows PowerShell：`$env:ELECTRON_RUN_AS_NODE=$null`；Git Bash：`unset ELECTRON_RUN_AS_NODE`）。
+>
+> 调试提示 2：若 dev 报 `EACCES: permission denied`（含 Vite 默认端口 5173），是 Windows 保留端口段占用（本机 5167–5266 被保留）。已在 `electron.vite.config.ts` 把 renderer 端口改为 `5300` 并绑定 `127.0.0.1`；换机器若仍冲突，用 `netsh interface ipv4 show excludedportrange protocol=tcp` 查保留段后换一个未被保留的端口。
 
 ## 目录结构
 
