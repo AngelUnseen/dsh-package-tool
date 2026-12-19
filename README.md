@@ -18,6 +18,7 @@
 - 子进程设 `DSH_HOME` 指向应用私有目录，使 profile / 凭据 / 插件与用户自己的 `~/.dsh` 隔离。已核实 DSH 0.2.2-rc.5 支持该变量，且它是 bootstrap-only（只能从继承环境传入，`.env` 无法覆盖）。
 - 清理继承来的 `NODE_OPTIONS` / `NODE_PATH`，仅在子进程 PATH 前置随包 Node 目录。
 - 插件安装固定 `--registry=<内网私服>` 并使用应用私有 npm 配置，避免用户全局 `.npmrc` 污染。
+- **插件安装的 Node 是另一个进程**：`dsh plugin` 通过 `execa(options.command ?? 'pnpm', ...)` 另起 pnpm。直接跑 `node dsh/lib/bin.js plugin ...` 时 `options` 为空，会取 PATH 上的 pnpm → 用的是**用户的 Node**，破坏隔离。必须改为调用 `runCli({ packageManager: { command, args, env } })`（DSH 0.2.2-rc.5 官方注入点，注释明确"打包应用提供自己的运行时而非 PATH 可执行文件"）：`command` = 随包 `node.exe`，`args` = 随包 pnpm CLI，`env` 前置随包 PATH + 内网 registry + 私有 pnpm store。因此安装包物料还需**内置 pnpm**。
 - `dsh web` 端口可配置、启动前探测占用；与用户自己起的 dsh 不共端口。
 
 ## 技术栈
