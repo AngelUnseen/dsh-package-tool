@@ -10,6 +10,16 @@
 - 打包工具本身跑在有网开发机；产出的安装包跑在内网 Win10 / 方德 x86_64。
 - 安装后的应用：启动时并行预热 `dsh web` 子进程 + 请求内网鉴权接口；未登录显示企业登录页，通过后直接导航 `localhost:端口`；关闭时级联终止子进程。
 
+## 运行时隔离约定（生成的应用）
+
+员工机可能已装任意版本 Node.js 或 DSH，生成的应用必须与之互不干扰：
+
+- 随包 Node 用**绝对路径**调用（`<安装目录>/runtime/node.exe <安装目录>/dsh/lib/bin.js web`），不依赖 PATH 中的 `node` / `dsh`，不改系统 PATH、不注册全局包。
+- 子进程设 `DSH_HOME` 指向应用私有目录，使 profile / 凭据 / 插件与用户自己的 `~/.dsh` 隔离。已核实 DSH 0.2.2-rc.5 支持该变量，且它是 bootstrap-only（只能从继承环境传入，`.env` 无法覆盖）。
+- 清理继承来的 `NODE_OPTIONS` / `NODE_PATH`，仅在子进程 PATH 前置随包 Node 目录。
+- 插件安装固定 `--registry=<内网私服>` 并使用应用私有 npm 配置，避免用户全局 `.npmrc` 污染。
+- `dsh web` 端口可配置、启动前探测占用；与用户自己起的 dsh 不共端口。
+
 ## 技术栈
 
 - Electron + electron-vite + React + TypeScript
@@ -60,6 +70,10 @@ src/
 - [ ] P5 方德真机验证
 - [ ] P6 双平台断网验收 + 签名分发
 
-## 待冻结的 P0 参数
+## P0 参数状态
 
-目标 DSH 版本、profile 名、插件安装目标清单、内网登录页与鉴权接口 URL、内网私服地址、web 端口、方德发行版基线。这些变更会触发 P2–P5 返工，动手前先定死。
+| 参数 | 值 / 状态 |
+| --- | --- |
+| 目标 DSH 版本 | **0.2.2-rc.5**（已冻结；核实其 `engines.node >=24.9.0`，与我们的 Node 下限一致） |
+| 取料源 | **npmmirror 默认**：DSH 走 `registry.npmmirror.com`、Node 走 `npmmirror.com/mirrors/node/`，代码常量可改（已冻结） |
+| profile 名 / 插件目标清单 / 登录页与鉴权接口 URL / 内网私服地址 / web 端口 / 方德发行版基线 | 待用户提供；变更会触发 P2–P5 返工 |
