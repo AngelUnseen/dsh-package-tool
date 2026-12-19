@@ -1,0 +1,128 @@
+:root {
+  font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+  color-scheme: light;
+}
+
+* { box-sizing: border-box; }
+
+body { margin: 0; background: #f5f6f8; color: #1f2430; }
+
+.app { min-height: 100vh; }
+
+.header {
+  padding: 20px 28px 16px;
+  background: #fff;
+  border-bottom: 1px solid #e4e7ec;
+}
+
+.header h1 { margin: 0; font-size: 18px; font-weight: 600; }
+
+.subtitle { margin: 6px 0 0; font-size: 13px; color: #6b7280; }
+
+.body {
+  display: grid;
+  grid-template-columns: 1fr 360px;
+  gap: 20px;
+  padding: 20px 28px 32px;
+  align-items: start;
+}
+
+.form {
+  background: #fff;
+  border: 1px solid #e4e7ec;
+  border-radius: 10px;
+  padding: 20px 22px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px 20px;
+}
+
+.field { display: flex; flex-direction: column; gap: 5px; font-size: 13px; }
+
+.field:nth-child(4), .field:nth-child(5) { grid-column: 1 / -1; }
+
+.field-label { font-weight: 600; }
+
+.field-hint { font-size: 11px; color: #8a93a0; }
+
+.field input, .field textarea, .field select {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid #d5d9e0;
+  border-radius: 6px;
+  font-size: 13px;
+  font-family: inherit;
+  background: #fff;
+  color: inherit;
+}
+
+.field textarea { resize: vertical; }
+
+.dir-row { display: flex; gap: 8px; }
+
+.actions {
+  grid-column: 1 / -1;
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  padding-top: 4px;
+}
+
+button {
+  padding: 9px 18px;
+  border-radius: 6px;
+  font-size: 13px;
+  cursor: pointer;
+  font-family: inherit;
+  border: 1px solid transparent;
+}
+
+button:disabled { opacity: 0.55; cursor: not-allowed; }
+
+.btn-primary { background: #2563eb; color: #fff; }
+.btn-primary:hover:not(:disabled) { background: #1d4ed8; }
+
+.btn-ghost { background: #fff; color: #374151; border-color: #d5d9e0; }
+.btn-ghost:hover { background: #f3f4f6; }
+
+.panel {
+  background: #fff;
+  border: 1px solid #e4e7ec;
+  border-radius: 10px;
+  padding: 18px 20px;
+  position: sticky;
+  top: 20px;
+}
+
+.panel h2 { margin: 0 0 14px; font-size: 14px; font-weight: 600; }
+
+.progress-bar { height: 8px; background: #eef0f3; border-radius: 4px; overflow: hidden; }
+
+.progress-fill { height: 100%; background: #2563eb; transition: width 0.3s ease; }
+
+.progress-phase { margin: 8px 0 14px; font-size: 12px; color: #6b7280; }
+
+.error {
+  padding: 8px 10px;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #b91c1c;
+  border-radius: 6px;
+  font-size: 12px;
+}
+
+.log { list-style: none; margin: 0; padding: 0; max-height: 380px; overflow-y: auto; }
+
+.log li {
+  padding: 8px 0;
+  border-bottom: 1px solid #f0f1f3;
+  font-size: 12px;
+  line-height: 1.5;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.log-phase { font-weight: 600; color: #374151; }
+.log-success .log-phase { color: #15803d; }
+.log-error .log-phase { color: #b91c1c; }
