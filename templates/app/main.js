@@ -16,7 +16,11 @@ const primaryRuntime = path.join(runtime, 'primary-runtime')
 const dependencies = path.join(primaryRuntime, 'dependencies')
 const nodeDir = path.join(dependencies, 'node', 'bin')
 const nodeBinary = path.join(nodeDir, process.platform === 'win32' ? 'node.exe' : 'node')
-const dshHome = path.join(app.getPath('userData'), 'dsh-home')
+// 与 DSH CLI 共用数据根目录。Electron 的企业登录 Cookie 和日志仍归本应用管理。
+const home = require('node:os').homedir()
+const configuredHome = process.env.DSH_HOME?.trim() || '~/.dsh'
+const dshHome = path.resolve(configuredHome.replace(/^~(?=$|[\\/])/, () => home))
+const legacyHome = path.join(dataDir, 'dsh-home')
 const host = config.webHost || '127.0.0.1'
 const port = Number(config.webPort || 3080)
 const webUrl = `http://${host}:${port}`
@@ -73,7 +77,25 @@ function childEnv(extra = {}) {
 async function prepareProfile() {
   fs.mkdirSync(dshHome, { recursive: true })
   const profile = path.join(dshHome, 'profiles', config.profile)
-  if (config.profile === 'web' || fs.existsSync(path.join(profile, 'package.json'))) return
+  log('DSH profile 目录：' + profile)
+  if (fs.existsSync(path.join(profile, 'package.json'))) return
+  const previous = path.join(legacyHome, 'profiles', config.profile)
+  if (!fs.existsSync(profile) && fs.existsSync(path.join(previous, 'package.json'))) {
+    // 只迁移缺失的 profile，不把两个数据根中的凭据或数据库逐文件混合。
+    const parent = path.dirname(profile)
+    await fs.promises.mkdir(parent, { recursive: true })
+    const staging = await fs.promises.mkdtemp(path.join(parent, '.offline-import-'))
+    try {
+      await fs.promises.cp(previous, staging, { recursive: true, verbatimSymlinks: true })
+      await fs.promises.rename(staging, profile)
+      log('已从旧版私有目录复制 profile，原目录保留：' + previous)
+      return
+    } catch (error) {
+      await fs.promises.rm(staging, { recursive: true, force: true })
+      throw error
+    }
+  }
+  if (config.profile === 'web') return
   // --from-default-profile 会覆盖已有配置，仅用于首次创建。
   if (fs.existsSync(profile) && fs.readdirSync(profile).length) throw new Error('配置目录不完整，请检查 ' + profile)
   const { execFile } = require('node:child_process')
@@ -191,18 +213,11 @@ async function authorize() {
     }
     if (stopping || webError) return
     await showStatus('鉴权已通过，正在准备本地工作台…')
-    const checkedAt = Date.now()
     await warmup
-    if (stopping || webError || background) return
-    if (Date.now() - checkedAt > 5000 && !(await isLoggedIn())) {
-      throw new Error('登录状态已过期，请重新验证。')
-    }
-    if (stopping || webError || background) return
+    if (stopping || webError) return
     allowed = true
     gate.hide()
-    workspace.setSkipTaskbar(false)
-    workspace.show()
-    workspace.focus()
+    if (!background) restore()
     if (!pluginChild) installPluginsIfNeeded().catch(error => log(error.message))
   } catch (error) {
     if (!stopping && !webError) {
@@ -219,7 +234,9 @@ function installPluginsIfNeeded() {
     .split(/[\n,]/)
     .map((item) => item.trim())
     .filter(Boolean)
-  const marker = path.join(dshHome, '.plugins-installed')
+  // 安装状态仅供离线启动器使用，不在共享根目录放置全局标记。
+  const key = require('node:crypto').createHash('sha256').update(JSON.stringify([dshHome, targets])).digest('hex')
+  const marker = path.join(dataDir, '.plugins-installed-' + key)
   if (targets.length === 0 || fs.existsSync(marker)) return Promise.resolve()
 
   const pluginLauncher = path.join(runtime, 'cli', 'plugin-launcher.js')
@@ -269,6 +286,7 @@ function restore() {
   if (stopping || !gate) return
   background = false
   const target = allowed ? workspace : gate
+  if (allowed) workspace.setSkipTaskbar(false)
   if (target.isMinimized()) target.restore()
   target.show()
   target.focus()
@@ -317,7 +335,6 @@ function createWindows() {
       if (stopping) return
       event.preventDefault()
       background = true
-      allowed = false
       workspace.setSkipTaskbar(true)
       workspace.hide()
       gate.hide()

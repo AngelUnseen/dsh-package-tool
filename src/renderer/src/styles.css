@@ -302,7 +302,7 @@ body {
 .console-scroll > .cblock { height: 100%; padding-block: 14px; }
 .stages {
   list-style: none; margin: 0; padding: 0;
-  display: grid; grid-auto-rows: 35px;
+  display: grid; grid-auto-rows: 31px;
 }
 .stages li {
   position: relative; display: flex; align-items: center; gap: 12px;

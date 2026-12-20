@@ -2,6 +2,7 @@
 export type PackageType = 'windows-exe' | 'fangde-deb'
 
 export interface PackConfig {
+  productVersion: string
   dshVersion: string
   loginUrl: string
   authUrl: string
@@ -23,6 +24,7 @@ export interface PackProgress {
 }
 
 export const DEFAULT_CONFIG: PackConfig = {
+  productVersion: '',
   dshVersion: '0.2.2-rc.5',
   loginUrl: 'http://10.20.8.15:8080/login',
   authUrl: 'http://10.20.8.15:8080/api/v1/auth/me',

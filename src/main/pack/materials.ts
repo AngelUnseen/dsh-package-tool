@@ -14,10 +14,6 @@ import {
 
 export type LogFn = (message: string) => void
 
-function npmCommand(): string {
-  return process.platform === 'win32' ? 'npm.cmd' : 'npm'
-}
-
 /** Windows 自带的 bsdtar 同时支持 zip / tar.xz；Git Bash 的 GNU tar 不支持 xz，优先用系统 tar */
 function tarCommand(): string {
   if (process.platform === 'win32') {
@@ -31,7 +27,6 @@ function run(cmd: string, args: string[], cwd: string, log?: LogFn): Promise<voi
   return new Promise((resolve, reject) => {
     const child = spawn(cmd, args, {
       cwd,
-      shell: cmd === 'npm.cmd',
       windowsHide: true
     })
     let stderr = ''
@@ -92,29 +87,30 @@ export async function checkNodeVersion(version: string, platform: NodeJS.Platfor
   if (!response.ok) throw new Error(`镜像上找不到 ${file}（HTTP ${response.status}）`)
 }
 
-/** 下载并解压随包 Node 运行时到 primary-runtime/dependencies/node */
+/** 下载阶段只保存归档，待所有物料下载完成后统一解压。 */
 export async function fetchNodeRuntime(
   version: string,
   platform: NodeJS.Platform,
   stagingDir: string,
-  progress: Progress,
-  log?: LogFn
+  progress: Progress
 ): Promise<string> {
   const file = platform === 'win32'
     ? `node-v${version}-win-x64.zip`
     : `node-v${version}-linux-x64.tar.xz`
   const archive = join(stagingDir, '_download', file)
+  await downloadFile(`${NODE_MIRROR}v${version}/${file}`, archive, progress)
+  return archive
+}
+
+export async function extractNode(stagingDir: string, archive: string) {
+  const platform = process.platform
   const node = join(stagingDir, 'resources', 'primary-runtime', 'dependencies', 'node')
   const runtimeDir = platform === 'win32' ? join(node, 'bin') : node
   await mkdir(join(node, 'node_modules'), { recursive: true })
   await mkdir(runtimeDir, { recursive: true })
-  log?.(`下载 ${file}`)
-  await downloadFile(`${NODE_MIRROR}v${version}/${file}`, archive, progress)
-  log?.('解压 Node 运行时')
   await run(tarCommand(), ['-xf', archive, '-C', runtimeDir, '--strip-components=1'], stagingDir)
   const actual = platform === 'win32' ? join(runtimeDir, 'node.exe') : join(runtimeDir, 'bin', 'node')
   if (!existsSync(actual)) throw new Error(`Node 运行时解压结果缺失：${actual}`)
-  return runtimeDir
 }
 
 export async function fetchDsh(version: string, staging: string, progress: Progress) {
@@ -129,7 +125,10 @@ export async function installDsh(staging: string, log: LogFn) {
     name: 'dsh-offline-dependencies', private: true,
     dependencies: { [DSH_PACKAGE]: 'file:../_download/dsh.tgz' }
   }))
-  await run(npmCommand(), ['install', '--registry=' + DSH_REGISTRY, '--ignore-scripts',
+  const bin = join(dir, 'primary-runtime', 'dependencies', 'node', 'bin')
+  const win = process.platform === 'win32'
+  const npm = join(bin, win ? 'node_modules' : '../lib/node_modules', 'npm', 'bin', 'npm-cli.js')
+  await run(join(bin, win ? 'node.exe' : 'node'), [npm, 'install', '--registry=' + DSH_REGISTRY, '--ignore-scripts',
     '--no-audit', '--no-fund', '--no-package-lock', '--loglevel=error'], dir, log)
   if (!existsSync(join(dir, 'node_modules', DSH_PACKAGE, 'lib', 'bin.js'))) throw new Error('DSH CLI 缺失')
 }
@@ -150,6 +149,10 @@ export async function checkPnpmVersion(version: string) {
 export async function fetchPnpm(version: string, staging: string, progress: Progress) {
   const archive = join(staging, '_download', 'pnpm.tgz')
   await downloadFile(pnpmUrl(version), archive, progress)
+}
+
+export async function extractPnpm(staging: string) {
+  const archive = join(staging, '_download', 'pnpm.tgz')
   const dir = join(staging, 'resources', 'primary-runtime', 'dependencies', 'pnpm')
   await mkdir(dir, { recursive: true })
   await run(tarCommand(), ['-xf', archive, '-C', dir, '--strip-components=1'], staging)
@@ -190,22 +193,24 @@ export async function checkPythonVersion(version: string) {
 }
 
 export async function fetchPython(version: string, build: PythonBuild, staging: string, progress: Progress) {
+  const file = process.platform === 'win32' ? 'python-' + version + '-embed-amd64.zip' : 'python.tar.gz'
+  const archive = join(staging, '_download', file)
+  await downloadFile(build.url, archive, progress, build.sha256)
+  return archive
+}
+
+export async function extractPython(version: string, staging: string, archive: string) {
   const win = process.platform === 'win32'
   const dir = join(staging, 'resources', 'primary-runtime', 'dependencies', 'python')
   await mkdir(dir, { recursive: true })
   if (win) {
-    const file = 'python-' + version + '-embed-amd64.zip'
-    const zip = join(staging, '_download', file)
-    await downloadFile(build.url, zip, progress)
-    await run(tarCommand(), ['-xf', zip, '-C', dir], staging)
+    await run(tarCommand(), ['-xf', archive, '-C', dir], staging)
     await mkdir(join(dir, 'Lib', 'site-packages'), { recursive: true })
     const tag = version.split('.').slice(0, 2).join('')
     await appendFile(join(dir, 'python' + tag + '._pth'), '\nLib/site-packages\n')
     if (!existsSync(join(dir, 'python.exe'))) throw new Error('Python 运行时缺失')
     return
   }
-  const archive = join(staging, '_download', 'python.tar.gz')
-  await downloadFile(build.url, archive, progress, build.sha256)
   await run(tarCommand(), ['-xf', archive, '-C', dir, '--strip-components=1'], staging)
   const interpreter = 'python' + version.split('.').slice(0, 2).join('.')
   if (!existsSync(join(dir, 'bin', interpreter))) throw new Error('Python 运行时缺失')

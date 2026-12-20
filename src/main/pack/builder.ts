@@ -32,7 +32,8 @@ export async function buildInstaller(
       config: {
         appId: 'com.internal.dsh.offline',
         productName: 'DeepSeek Harness',
-        electronVersion: '30.5.1',
+        // DSH 的菜单依赖 CSS Anchor Positioning，与官方 Desktop 使用相同版本。
+        electronVersion: '44.11.5',
         defaultArch: 'x64',
         directories: { output: workOutput },
         files: ['main.js', 'index.html', 'app-config.json'],
@@ -54,7 +55,7 @@ export async function buildInstaller(
           }, null, 2))
           if (isWindows) {
             await writeFile(join(runtime, 'bin', 'node.cmd'), '@"%~dp0..\\primary-runtime\\dependencies\\node\\bin\\node.exe" %*\r\n')
-            if (!signing) await applyIcon(join(appOutDir, 'DeepSeek Harness.exe'), icon, config.dshVersion)
+            if (!signing) await applyIcon(join(appOutDir, 'DeepSeek Harness.exe'), icon, config.productVersion)
             await writeManifest(appOutDir, stagingDir)
           }
           log?.('已内置 DSH 和独立运行时')
@@ -78,7 +79,7 @@ export async function buildInstaller(
     const suffix = isWindows ? 'win-x64.exe' : 'linux-x64.deb'
     const installer = results.find((file) => file.endsWith(isWindows ? '.exe' : '.deb'))
     if (!installer) throw new Error('electron-builder 未返回安装包')
-    const target = join(config.outputDir, `dsh-${config.dshVersion}-${config.profile}-${suffix}`)
+    const target = join(config.outputDir, `dsh-${config.dshVersion}-${config.profile}-v${config.productVersion}-${suffix}`)
     const temp = target + '.' + randomUUID() + '.tmp'
     try {
       await pipeline(createReadStream(installer), createWriteStream(temp, { flags: 'wx' }))

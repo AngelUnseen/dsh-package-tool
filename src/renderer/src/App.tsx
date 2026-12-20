@@ -43,6 +43,7 @@ const STAGE_NAMES = {
   'download-node': '下载 Node.js',
   'download-pnpm': '下载 pnpm',
   'download-python': '下载 Python',
+  'extract-runtime': '解压运行时',
   'build-installer': '生成安装包'
 }
 const STAGES = Object.values(STAGE_NAMES)
@@ -50,6 +51,7 @@ const PHASE_TO_STAGE = Object.fromEntries(Object.keys(STAGE_NAMES).map((phase, i
 
 const REQUIRED_FIELDS: StringConfigKey[] = [
   'dshVersion',
+  'productVersion',
   'profile',
   'loginUrl',
   'authUrl',
@@ -61,6 +63,7 @@ const REQUIRED_FIELDS: StringConfigKey[] = [
 
 const FIELD_ERRORS: Partial<Record<StringConfigKey, string>> = {
   dshVersion: '请填写 dsh 版本',
+  productVersion: '请填写有效的产物版本，例如 1.0.0',
   profile: '请填写有效的 profile 目录名',
   loginUrl: '请填写有效的 http(s) 地址',
   authUrl: '请填写有效的 http(s) 地址',
@@ -95,6 +98,7 @@ function isValidField(key: StringConfigKey, value: string): boolean {
     case 'authUrl':
       return URL_RE.test(v)
     case 'dshVersion':
+    case 'productVersion':
     case 'pnpmVersion':
     case 'pythonVersion':
       return VERSION_RE.test(v)
@@ -295,8 +299,8 @@ export default function App() {
     const version = config.dshVersion.trim() || 'x.y.z'
     const profile = config.profile.trim() || 'profile'
     const ext = config.packageType === 'windows-exe' ? 'win-x64.exe' : 'linux-x64.deb'
-    return `dsh-${version}-${profile}-${ext}`
-  }, [config.dshVersion, config.profile, config.packageType])
+    return `dsh-${version}-${profile}-v${config.productVersion.trim() || 'x.y.z'}-${ext}`
+  }, [config.dshVersion, config.profile, config.packageType, config.productVersion])
 
   const triggerShake = () => {
     setShake(false)
@@ -433,8 +437,9 @@ export default function App() {
                     )
                   })}
                 </div>
-                <div className="field-grid" style={{ marginTop: 16 }}>
+                <div className="field-grid runtimes" style={{ marginTop: 16 }}>
                   {textField('dshVersion', 'dsh 版本', '例如 0.2.2-rc.5')}
+                  {textField('productVersion', '产物版本', '例如 1.0.0')}
                   {textField('profile', 'profile 环境名', '例如 web')}
                 </div>
               </section>

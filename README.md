@@ -12,10 +12,10 @@
 
 ## 运行时隔离约定（生成的应用）
 
-员工机可能已装任意版本 Node.js 或 DSH，生成的应用必须与之互不干扰：
+生成应用使用独立运行时，与官方 DSH 共用用户数据。
 
 - 安装时直接部署运行时，设置子进程的 `DSH_PRIMARY_RUNTIME` 指向 `resources/runtime/primary-runtime/`。该目录包含 `runtime.json` 和 `dependencies/{node,pnpm,python}`。通过绝对路径调用随包 Node，不改系统 PATH。
-- 子进程设 `DSH_HOME` 指向应用私有目录，使 profile / 凭据 / 插件与用户自己的 `~/.dsh` 隔离。已核实 DSH 0.2.2-rc.5 支持该变量，且它是 bootstrap-only（只能从继承环境传入，`.env` 无法覆盖）。
+- DSH 服务、profile 初始化和插件安装共用用户的 `DSH_HOME`，未设置时使用 `~/.dsh`。凭据、会话、存储共用同一数据根。不同名称的 profile 各自管理配置和插件，同名 profile 的修改会互相影响。
 - 清理继承来的 `NODE_OPTIONS` / `NODE_PATH`，仅在子进程 PATH 前置随包 Node 目录。
 - 插件安装固定 `--registry=<内网私服>` 并使用应用私有 npm 配置，避免用户全局 `.npmrc` 污染。
 - **插件安装的 Node 是另一个进程**：`dsh plugin` 通过 `execa(options.command ?? 'pnpm', ...)` 另起 pnpm。直接跑 `node dsh/lib/bin.js plugin ...` 时 `options` 为空，会取 PATH 上的 pnpm → 用的是**用户的 Node**，破坏隔离。必须改为调用 `runCli({ packageManager: { command, args, env } })`（DSH 0.2.2-rc.5 官方注入点，注释明确"打包应用提供自己的运行时而非 PATH 可执行文件"）：`command` = 随包 `node.exe`，`args` = 随包 pnpm CLI，`env` 前置随包 PATH + 内网 registry + 私有 pnpm store。因此安装包物料还需**内置 pnpm**。
@@ -56,7 +56,8 @@ templates/app/   生成的应用模板：鉴权门 + dsh web 预热 + 插件挂�
 
 | 参数 | 说明 |
 | --- | --- |
-| dsh 版本 | 同时用于应用版本、安装包版本及文件名 |
+| dsh 版本 | 选择 DSH 主包，保留在安装包文件名中 |
+| 产物版本 | 必填，例如 `1.2.3`。用于应用、安装包、卸载项和产物文件名，同一 DSH 版本可独立迭代 |
 | 内网登录页地址 | 未登录时窗口加载的页面 |
 | 内网鉴权接口地址 | 启动时请求，200 放行 / 401 跳登录 |
 | Node.js 版本 | 默认 24.9.0 |
@@ -69,17 +70,19 @@ templates/app/   生成的应用模板：鉴权门 + dsh web 预热 + 插件挂�
 ### P2 实现说明
 
 - 在目标系统上构建 x64 包。DSH 主包、Node.js、pnpm 从 npmmirror 下载，pnpm 需提供 `bin/pnpm.mjs`。Windows 使用 [Python 官方嵌入包](https://www.python.org/ftp/python/3.13.8/)，不含 pip 和第三方库。Linux 从 uv 发行清单获取对应的 python-build-standalone 并校验 SHA-256。
-- 下载节点按响应流的实际字节数更新，每 MB 按 1,000,000 字节计算。等待时仅显示节点名，下载时实时显示已下载量和总量。总量未知时显示“125MB / —”，完成后按实际大小显示“300MB / 300MB”。DSH 下载量只统计主包，生成安装包时由 npm 安装依赖，详情见运行日志。
+- DSH 主包、Node.js、pnpm、Python 全部下载完成后，依次解压 Node.js、pnpm、Python。下载节点按响应流的实际字节数更新，每 MB 按 1,000,000 字节计算。DSH 下载量只统计主包，生成安装包时由随包 Node.js 执行 npm 安装依赖。生成应用使用 Electron 44.11.5，支持 DSH 菜单所需的 CSS 锚点定位。
 
 ### Windows 安装与启动
 
 - 安装器内嵌离线应用压缩包，安装时将其释放至 NSIS 临时目录再解压到选定路径。安装无需联网。运行时仍需访问企业鉴权服务，额外插件的首次安装需可访问包源。
 
-- 安装器文件名保留 DSH 版本和 profile。应用默认目录为 `%LOCALAPPDATA%\Programs\DeepSeek Harness`，点击“浏览”选择父目录时，自动追加一次 `DeepSeek Harness`。也可直接输入完整路径。最终目录须为空。`templates/app/offline.nsi` 不调用旧版卸载器。每个路径有独立卸载项，快捷方式重名时加离线版标识。卸载器按构建时嵌入的清单删除文件，目录非空时保留。
+- 安装包文件名示例为 `dsh-0.2.2-rc.5-pmx-v1.2.3-win-x64.exe`。应用默认目录为 `%LOCALAPPDATA%\Programs\DeepSeek Harness`，点击“浏览”选择父目录时，自动追加一次 `DeepSeek Harness`。也可直接输入完整路径。最终目录须为空。每个路径有独立卸载项。可分别勾选桌面和开始菜单快捷方式，名称固定为 `DeepSeek Harness`，已有同名快捷方式会保留。
+- 卸载器将随包 Node.js 复制到临时目录，按内嵌清单并发删除安装文件，再逐层清理空目录。Node.js 缺失或执行失败时回退到 NSIS 逐项清理。安装后新增的文件和非空目录会保留。
 - 与本机官方 Desktop 分开安装。请勿用旧版安装器覆盖新目录，也不要将个人文件保存在旧版安装目录内，旧卸载器仍可能递归清理目录。
 - 主程序和卸载程序分别为 `DeepSeek Harness.exe` 和 `Uninstall DeepSeek Harness.exe`。图标取自本机 DeepSeek Harness，内网应用使用独立的 AppUserModelID。未配置证书时由 resedit 写入主程序图标和版本信息。自定义 NSIS 脚本生成的卸载器未单独签名。
 - 打包工具使用独立 Node 子进程运行 electron-builder。构建输出和物料同卷，afterPack 直接移动目录。主进程、鉴权配置和状态页打入 `resources/app.asar`，DSH 依赖放在 `resources/app.asar.unpacked/dsh/node_modules`，启动器放在 `resources/runtime/cli`。不复制官方更新通道或签名。
-- 用户数据和启动日志位于 `%APPDATA%\dsh-offline\<profile>`。首次创建自定义 profile 时从 web 模板初始化，既有目录不覆盖。企业鉴权窗口与隐藏的工作台窗口使用独立会话，同时启动鉴权检查和本地预热。工作台使用本地服务提供的会话地址。鉴权返回 200 且工作台加载完成后才显示，401 打开登录页，网络异常和其他状态码提供重试。关闭窗口后驻留系统托盘，重新打开时再次鉴权。通过托盘菜单“退出”关闭本地服务。插件在工作台打开后后台安装，可能需要下次启动才能生效。启动异常请检查 `startup.log`。
+- 默认配置路径为 `%USERPROFILE%\.dsh\profiles\<profile>`。首次启动优先使用已有 profile。目标目录不存在时，若旧版私有目录中有对应配置，复制该 profile 并保留原件，否则从 web 模板初始化自定义 profile。旧版私有凭据、会话和存储保留在 `%APPDATA%\dsh-offline\<profile>\dsh-home`，不自动合并到官方数据。企业登录 Cookie、插件安装标记和启动日志仍放在 `%APPDATA%\dsh-offline\<profile>`。
+- 企业鉴权窗口与隐藏的工作台窗口使用独立会话，同时启动鉴权检查和本地预热。工作台使用本地服务提供的会话地址。鉴权返回 200 且工作台加载完成后才显示，401 打开登录页，网络异常和其他状态码提供重试。鉴权通过后，同一进程从托盘恢复直接显示工作台。通过托盘菜单“退出”关闭本地服务，下次启动重新鉴权。插件在工作台打开后后台安装，可能需要下次启动才能生效。启动异常请检查 `startup.log`。
 
 ## 实施阶段
 

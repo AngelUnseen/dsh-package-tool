@@ -12,6 +12,10 @@ ShowUninstDetails show
 !include "FileFunc.nsh"
 Var destination
 Var browse
+Var desktopBox
+Var menuBox
+Var desktopChoice
+Var menuChoice
 Page custom ChooseFolder CheckDestination
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_RUN "$INSTDIR\${EXE}"
@@ -21,6 +25,8 @@ Page custom ChooseFolder CheckDestination
 !insertmacro MUI_LANGUAGE "SimpChinese"
 
 Function .onInit
+  StrCpy $desktopChoice 1
+  StrCpy $menuChoice 1
   StrCmp $INSTDIR "" 0 +2
   StrCpy $INSTDIR "$LOCALAPPDATA\Programs\${PRODUCT_NAME}"
 FunctionEnd
@@ -43,6 +49,14 @@ Function ChooseFolder
   ${NSD_OnClick} $browse BrowseParent
   ${NSD_CreateLabel} 0 90u 100% 24u "也可以直接编辑上面的路径，安装器不会再次追加文件夹名称。"
   Pop $0
+  ${NSD_CreateCheckbox} 0 116u 48% 12u "创建桌面快捷方式"
+  Pop $desktopBox
+  ${NSD_Check} $desktopBox
+  ${NSD_CreateCheckbox} 50% 116u 50% 12u "创建开始菜单快捷方式"
+  Pop $menuBox
+  ${NSD_Check} $menuBox
+  ${NSD_CreateLabel} 0 133u 100% 16u "快捷方式名为 DeepSeek Harness，已有同名快捷方式将保留。"
+  Pop $0
   nsDialogs::Show
 FunctionEnd
 
@@ -56,7 +70,11 @@ Function BrowseParent
   StrCmp $1 "" done
   ${GetFileName} "$1" $2
   StrCmp $2 "${PRODUCT_NAME}" selected
-  GetFullPathName $1 "$1\${PRODUCT_NAME}"
+  ; GetFullPathName 对尚不存在的子目录可能返回空字符串。
+  StrCpy $2 $1 1 -1
+  StrCmp $2 "\" 0 +2
+  StrCpy $1 $1 -1
+  StrCpy $1 "$1\${PRODUCT_NAME}"
   selected:
     ${NSD_SetText} $destination "$1"
   done:
@@ -65,6 +83,8 @@ FunctionEnd
 Function CheckDestination
   IfSilent validate
   ${NSD_GetText} $destination $INSTDIR
+  ${NSD_GetState} $desktopBox $desktopChoice
+  ${NSD_GetState} $menuBox $menuChoice
   validate:
   ${GetRoot} "$INSTDIR" $0
   StrCmp $0 "" invalid
@@ -130,17 +150,22 @@ Section "Install"
   WriteRegStr HKCU "${KEY}" "UninstallString" '$\"$INSTDIR\${UNEXE}$\"'
   WriteRegDWORD HKCU "${KEY}" "NoModify" 1
   WriteRegDWORD HKCU "${KEY}" "NoRepair" 1
-  StrCpy $0 "${PRODUCT_NAME}"
-  IfFileExists "$DESKTOP\$0.lnk" suffix
-  IfFileExists "$SMPROGRAMS\$0.lnk" 0 links
-  suffix:
-    StrCpy $0 "${PRODUCT_NAME} (离线版 $R9)"
-  links:
-    WriteRegStr HKCU "${KEY}" "Shortcut" "$0"
-    CreateShortCut "$DESKTOP\$0.lnk" "$INSTDIR\${EXE}" "" "$INSTDIR\${EXE}" 0
-    WinShell::SetLnkAUMI "$DESKTOP\$0.lnk" "${APP_ID}"
-    CreateShortCut "$SMPROGRAMS\$0.lnk" "$INSTDIR\${EXE}" "" "$INSTDIR\${EXE}" 0
-    WinShell::SetLnkAUMI "$SMPROGRAMS\$0.lnk" "${APP_ID}"
+  StrCmp $desktopChoice 1 0 menu
+  IfFileExists "$DESKTOP\${PRODUCT_NAME}.lnk" menu
+  ClearErrors
+  CreateShortCut "$DESKTOP\${PRODUCT_NAME}.lnk" "$INSTDIR\${EXE}"
+  IfErrors menu
+  WriteRegDWORD HKCU "${KEY}" "DesktopLink" 1
+  WinShell::SetLnkAUMI "$DESKTOP\${PRODUCT_NAME}.lnk" "${APP_ID}"
+  menu:
+  StrCmp $menuChoice 1 0 success
+  IfFileExists "$SMPROGRAMS\${PRODUCT_NAME}.lnk" success
+  ClearErrors
+  CreateShortCut "$SMPROGRAMS\${PRODUCT_NAME}.lnk" "$INSTDIR\${EXE}"
+  IfErrors success
+  WriteRegDWORD HKCU "${KEY}" "MenuLink" 1
+  WinShell::SetLnkAUMI "$SMPROGRAMS\${PRODUCT_NAME}.lnk" "${APP_ID}"
+  success:
     SetErrorLevel 0
     Goto done
   fail:
@@ -156,7 +181,16 @@ Section "Uninstall"
   StrCmp $0 "$INSTDIR" +2
   Abort
   InitPluginsDir
+  DetailPrint "正在清理已安装的文件…"
+  SetDetailsPrint none
+  SetOutPath "$TEMP"
   File /oname=$PLUGINSDIR\files.txt "${PROJECT_DIR}\installed-files.txt"
+  File /oname=$PLUGINSDIR\cleanup.cjs "${PROJECT_DIR}\cleanup.cjs"
+  CopyFiles /SILENT "$INSTDIR\resources\runtime\primary-runtime\dependencies\node\bin\node.exe" "$PLUGINSDIR"
+  nsExec::Exec '"$PLUGINSDIR\node.exe" "$PLUGINSDIR\cleanup.cjs" "$INSTDIR"'
+  Pop $0
+  StrCmp $0 "0" cleaned
+  ; 随包 Node 缺失或文件占用时回退到清单逐项清理。
   FileOpen $1 "$PLUGINSDIR\files.txt" r
   IfErrors fail
   loop:
@@ -174,13 +208,14 @@ Section "Uninstall"
     Goto loop
   done:
     FileClose $1
-    ReadRegStr $0 HKCU "${KEY}" "Shortcut"
-    StrCmp $0 "${PRODUCT_NAME}" links
-    StrCmp $0 "${PRODUCT_NAME} (离线版 $R9)" links skip
-  links:
-    Delete "$DESKTOP\$0.lnk"
-    Delete "$SMPROGRAMS\$0.lnk"
-  skip:
+  cleaned:
+    SetDetailsPrint both
+    ReadRegDWORD $0 HKCU "${KEY}" "DesktopLink"
+    StrCmp $0 1 0 +2
+    Delete "$DESKTOP\${PRODUCT_NAME}.lnk"
+    ReadRegDWORD $0 HKCU "${KEY}" "MenuLink"
+    StrCmp $0 1 0 +2
+    Delete "$SMPROGRAMS\${PRODUCT_NAME}.lnk"
     DeleteRegKey HKCU "${KEY}"
     Delete "$INSTDIR\${UNEXE}"
     SetOutPath "$TEMP"

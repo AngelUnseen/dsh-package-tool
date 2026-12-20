@@ -16,7 +16,7 @@ export async function assembleApp(stagingDir: string, config: PackConfig, log?: 
   const productName = 'DeepSeek Harness'
   const replace = (value: unknown): unknown => {
     if (typeof value !== 'string') return value
-    return value.replaceAll('__PRODUCT_NAME__', productName).replaceAll('__VERSION__', config.dshVersion)
+    return value.replaceAll('__PRODUCT_NAME__', productName).replaceAll('__VERSION__', config.productVersion)
   }
   const walk = (value: unknown): unknown => {
     if (Array.isArray(value)) return value.map(walk)
@@ -28,6 +28,7 @@ export async function assembleApp(stagingDir: string, config: PackConfig, log?: 
   await writeFile(packageJsonPath, JSON.stringify(walk(packageJson), null, 2), 'utf-8')
 
   const appConfig = {
+    productVersion: config.productVersion,
     loginUrl: config.loginUrl,
     authUrl: config.authUrl,
     profile: config.profile,

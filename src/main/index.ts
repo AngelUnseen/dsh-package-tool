@@ -10,6 +10,9 @@ import {
   checkPnpmVersion,
   checkPythonVersion,
   fetchDsh,
+  extractNode,
+  extractPnpm,
+  extractPython,
   installDsh,
   fetchPnpm,
   fetchPython,
@@ -65,6 +68,7 @@ async function saveConfig(config: PackConfig) {
 }
 
 function validate(config: PackConfig): string | null {
+  if (!VERSION_RE.test(config.productVersion)) return '请填写有效的产物版本'
   if (!config.dshVersion.trim()) return '请填写 dsh 版本'
   if (!config.loginUrl.trim()) return '请填写内网登录页地址'
   if (!config.authUrl.trim()) return '请填写内网鉴权接口地址'
@@ -120,8 +124,8 @@ async function runPack(config: PackConfig): Promise<void> {
 
     phase = 'download-node'
     percent = 55
-    log('下载 Node.js 运行时并解压…')
-    await fetchNodeRuntime(config.nodePackages, process.platform, stagingDir, progress, log)
+    log('下载 Node.js 运行时…')
+    const nodeArchive = await fetchNodeRuntime(config.nodePackages, process.platform, stagingDir, progress)
 
     phase = 'download-pnpm'
     percent = 65
@@ -131,11 +135,20 @@ async function runPack(config: PackConfig): Promise<void> {
     phase = 'download-python'
     percent = 75
     log('下载 Python ' + config.pythonVersion)
-    await fetchPython(config.pythonVersion, pythonBuild, stagingDir, progress)
+    const pythonArchive = await fetchPython(config.pythonVersion, pythonBuild, stagingDir, progress)
+
+    phase = 'extract-runtime'
+    percent = 80
+    log('下载完成，解压 Node.js 运行时…')
+    await extractNode(stagingDir, nodeArchive)
+    log('解压 pnpm…')
+    await extractPnpm(stagingDir)
+    log('解压 Python…')
+    await extractPython(config.pythonVersion, stagingDir, pythonArchive)
     await writeRuntimeManifest(stagingDir, config)
 
     phase = 'build-installer'
-    percent = 80
+    percent = 85
     log('正在安装 DSH 依赖…')
     await installDsh(stagingDir, log)
     log('DSH 依赖安装完成')
@@ -199,7 +212,7 @@ function registerIpc() {
 
 function createWindow() {
   mainWindow = new BrowserWindow({
-    title: 'dsh 内网应用打包工具',
+    title: `dsh 内网应用打包工具 v${app.getVersion()}`,
     width: 1000,
     height: 720,
     // 固定尺寸：禁止用户拖拽缩放与最大化，避免布局在不同尺寸下出现滚动条
@@ -214,6 +227,7 @@ function createWindow() {
 
   // 桌面打包工具不需要 File/Edit/View 菜单栏
   mainWindow.setMenu(null)
+  mainWindow.on('page-title-updated', event => event.preventDefault())
   mainWindow.webContents.on('render-process-gone', (_, details) => {
     diagnostic('页面进程退出 ' + details.reason + ' ' + details.exitCode)
     if (details.reason !== 'clean-exit') dialog.showErrorBox('打包工具页面异常退出', details.reason)
