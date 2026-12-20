@@ -13,10 +13,10 @@ export async function assembleApp(stagingDir: string, config: PackConfig, log?: 
 
   const packageJsonPath = join(stagingDir, 'package.json')
   const packageJson = JSON.parse(await readFile(packageJsonPath, 'utf-8'))
-  const productName = `dsh-${config.installerVersion}-${config.profile}`
+  const productName = `dsh-${config.dshVersion}-${config.profile}`
   const replace = (value: unknown): unknown => {
     if (typeof value !== 'string') return value
-    return value.replaceAll('__PRODUCT_NAME__', productName).replaceAll('__VERSION__', config.installerVersion)
+    return value.replaceAll('__PRODUCT_NAME__', productName).replaceAll('__VERSION__', config.dshVersion)
   }
   const walk = (value: unknown): unknown => {
     if (Array.isArray(value)) return value.map(walk)
@@ -33,6 +33,9 @@ export async function assembleApp(stagingDir: string, config: PackConfig, log?: 
     profile: config.profile,
     pluginTargets: config.pluginTargets,
     dshVersion: config.dshVersion,
+    nodeVersion: config.nodePackages,
+    pnpmVersion: config.pnpmVersion,
+    pythonVersion: config.pythonVersion,
     webHost: DSH_WEB_HOST,
     webPort: DSH_WEB_PORT
   }

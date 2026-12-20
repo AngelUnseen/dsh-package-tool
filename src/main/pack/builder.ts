@@ -32,13 +32,13 @@ export async function buildInstaller(
       x64: true,
       config: {
         appId: 'com.internal.dsh.offline',
-        productName: `dsh-${config.installerVersion}-${config.profile}`,
+        productName: `dsh-${config.dshVersion}-${config.profile}`,
         electronVersion: '30.5.1',
         defaultArch: 'x64',
         directories: { output: workOutput },
-        files: ['main.js', 'plugin-launcher.js', 'index.html'],
+        files: ['main.js', 'index.html'],
         npmRebuild: false,
-        extraResources: ['app-config.json'],
+        extraResources: ['app-config.json', 'plugin-launcher.js'],
         afterPack: async ({ appOutDir }) => {
           const source = join(stagingDir, archiveName)
           const dest = join(appOutDir, 'resources', archiveName)
@@ -66,7 +66,7 @@ export async function buildInstaller(
     const suffix = isWindows ? 'win-x64.exe' : 'linux-x64.deb'
     const installer = results.find((file) => file.endsWith(isWindows ? '.exe' : '.deb'))
     if (!installer) throw new Error('electron-builder 未返回安装包')
-    const target = join(config.outputDir, `dsh-${config.installerVersion}-${config.profile}-${suffix}`)
+    const target = join(config.outputDir, `dsh-${config.dshVersion}-${config.profile}-${suffix}`)
     const temp = target + '.' + randomUUID() + '.tmp'
     try {
       await pipeline(createReadStream(installer), createWriteStream(temp, { flags: 'wx' }))

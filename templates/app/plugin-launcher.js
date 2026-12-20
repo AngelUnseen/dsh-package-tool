@@ -4,15 +4,7 @@ const { pathToFileURL } = require('node:url')
 
 const resourcesDir = process.env.DSH_RESOURCES_DIR
 const dshBin = path.join(resourcesDir, 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js')
-const pnpmDir = path.join(resourcesDir, 'node_modules', 'pnpm')
-const exePackage = process.platform === 'win32' ? '@pnpm/exe.win32-x64' : '@pnpm/exe.linux-x64'
-const nativePnpm = path.join(
-  resourcesDir,
-  'node_modules',
-  exePackage,
-  process.platform === 'win32' ? 'pnpm.exe' : 'pnpm'
-)
-const pnpmMjs = path.join(pnpmDir, 'bin', 'pnpm.mjs')
+const pnpmCli = path.join(process.env.DSH_PRIMARY_RUNTIME, 'dependencies', 'pnpm', 'bin', 'pnpm.mjs')
 
 async function main() {
   const { runCli } = await import(pathToFileURL(dshBin).href)
@@ -21,9 +13,8 @@ async function main() {
     NODE_OPTIONS: '',
     NODE_PATH: ''
   }
-  const packageManager = fs.existsSync(nativePnpm)
-    ? { command: nativePnpm, args: [], env }
-    : { command: process.execPath, args: [pnpmMjs], env }
+  if (!fs.existsSync(pnpmCli)) throw new Error('随包 pnpm 缺失')
+  const packageManager = { command: process.execPath, args: [pnpmCli], env }
 
   await runCli({ packageManager })
 }

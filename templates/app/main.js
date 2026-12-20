@@ -7,10 +7,15 @@ const fs = require('node:fs')
 const packagedResources = process.resourcesPath || ''
 const archiveName = process.platform === 'win32' ? 'resources.zip' : 'resources.tar.gz'
 const archivePath = path.join(packagedResources, archiveName)
-const extractedDir = path.join(app.getPath('userData'), 'dsh-resources')
 const configPath = path.join(packagedResources, 'app-config.json')
 const config = JSON.parse(fs.readFileSync(fs.existsSync(configPath) ? configPath : path.join(__dirname, 'app-config.json'), 'utf-8'))
 
+const runtimeVersion = [config.dshVersion, config.nodeVersion, config.pnpmVersion, config.pythonVersion].join('-')
+const extractedDir = path.join(app.getPath('userData'), 'dsh-resources', runtimeVersion)
+const primaryRuntime = path.join(extractedDir, 'primary-runtime')
+const dependencies = path.join(primaryRuntime, 'dependencies')
+const nodeDir = path.join(dependencies, 'node', 'bin')
+const nodeBinary = path.join(nodeDir, process.platform === 'win32' ? 'node.exe' : 'node')
 const dshHome = path.join(app.getPath('userData'), 'dsh-home')
 const host = config.webHost || '127.0.0.1'
 const port = Number(config.webPort || 3080)
@@ -66,15 +71,19 @@ function childEnv(extra = {}) {
   env.DSH_RESOURCES_DIR = resourcesDir
   env.NODE_OPTIONS = ''
   env.NODE_PATH = ''
-  const binDir = process.platform === 'win32' ? resourcesDir : path.join(resourcesDir, 'runtime', 'bin')
-  env.PATH = `${binDir}${path.delimiter}${env.PATH || env.Path || ''}`
+  delete env.PYTHONHOME
+  delete env.PYTHONPATH
+  env.PYTHONNOUSERSITE = '1'
+  env.DSH_PRIMARY_RUNTIME = primaryRuntime
+  const pythonDir = path.join(dependencies, 'python', process.platform === 'win32' ? '' : 'bin')
+  env.PYTHON = path.join(pythonDir, process.platform === 'win32' ? 'python.exe' : 'python3')
+  env.PATH = [nodeDir, pythonDir, env.PATH || env.Path || ''].join(path.delimiter)
   if (process.platform === 'win32') env.Path = env.PATH
   return env
 }
 
 function startWeb() {
   fs.mkdirSync(dshHome, { recursive: true })
-  const nodeBinary = path.join(resourcesDir, 'runtime', process.platform === 'win32' ? 'node.exe' : 'bin/node')
   const dshBinary = path.join(resourcesDir, 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js')
   const args = ['--profile', config.profile, '--no-open', '--host', host, '--port', String(port)]
   webChild = spawn(nodeBinary, [dshBinary, ...args], {
@@ -149,8 +158,7 @@ function installPluginsIfNeeded() {
   const marker = path.join(dshHome, '.plugins-installed')
   if (targets.length === 0 || fs.existsSync(marker)) return Promise.resolve()
 
-  const nodeBinary = path.join(resourcesDir, 'runtime', process.platform === 'win32' ? 'node.exe' : 'bin/node')
-  const pluginLauncher = path.join(__dirname, 'plugin-launcher.js')
+  const pluginLauncher = path.join(packagedResources, 'plugin-launcher.js')
   const args = ['plugin', '--profile', config.profile, 'add', ...targets]
   return new Promise((resolve, reject) => {
     const child = spawn(nodeBinary, [pluginLauncher, ...args], {

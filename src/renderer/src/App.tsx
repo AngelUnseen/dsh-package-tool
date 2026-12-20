@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ClipboardEvent, KeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react'
 import { DEFAULT_CONFIG, type PackConfig, type PackProgress, type PackageType } from '../../shared/types'
-import { NODE_MIN_VERSION, atLeastVersion } from '../../shared/constants'
+import { NODE_MIN_VERSION, VERSION_RE, atLeastVersion } from '../../shared/constants'
 
 /* ------------------------------------------------------------------ */
 /* 常量                                                                 */
@@ -34,13 +34,19 @@ interface TextFieldProps {
   control?: ReactNode
 }
 
-const STAGES = [
-  '检查 dsh 版本是否存在',
-  '检查 Node.js 版本是否存在',
-  '下载 DSH',
-  '下载 Node.js',
-  '生成安装包'
-] as const
+const STAGE_NAMES = {
+  'check-dsh': '检查 DSH 版本',
+  'check-node': '检查 Node.js 版本',
+  'check-pnpm': '检查 pnpm 版本',
+  'check-python': '检查 Python 版本',
+  'download-dsh': '下载 DSH',
+  'download-node': '下载 Node.js',
+  'download-pnpm': '下载 pnpm',
+  'download-python': '下载 Python',
+  'build-installer': '生成安装包'
+}
+const STAGES = Object.values(STAGE_NAMES)
+const PHASE_TO_STAGE = Object.fromEntries(Object.keys(STAGE_NAMES).map((phase, i) => [phase, i]))
 
 const REQUIRED_FIELDS: StringConfigKey[] = [
   'dshVersion',
@@ -49,7 +55,8 @@ const REQUIRED_FIELDS: StringConfigKey[] = [
   'authUrl',
   'nodePackages',
   'outputDir',
-  'installerVersion'
+  'pnpmVersion',
+  'pythonVersion'
 ]
 
 const FIELD_ERRORS: Partial<Record<StringConfigKey, string>> = {
@@ -59,7 +66,8 @@ const FIELD_ERRORS: Partial<Record<StringConfigKey, string>> = {
   authUrl: '请填写有效的 http(s) 地址',
   nodePackages: `请填写 Node.js 版本（≥${NODE_MIN_VERSION}）`,
   outputDir: '请选择输出目录',
-  installerVersion: '请填写安装包版本'
+  pnpmVersion: '请填写有效的 pnpm 版本',
+  pythonVersion: '请填写有效的 Python 版本'
 }
 
 const LEVEL_LABEL: Record<LogLevel, string> = {
@@ -70,16 +78,6 @@ const LEVEL_LABEL: Record<LogLevel, string> = {
 }
 
 const URL_RE = /^https?:\/\/\S+$/i
-const VERSION_RE = /^\S+$/
-
-/** 主进程推送的稳定 phase 标识 → 时间线步骤索引 */
-const PHASE_TO_STAGE: Record<string, number> = {
-  'check-dsh': 0,
-  'check-node': 1,
-  'download-dsh': 2,
-  'download-node': 3,
-  'build-installer': 4
-}
 
 const TYPE_CARDS: Array<{ value: PackageType; title: string; sub: string; icon: ReactNode }> = [
   { value: 'windows-exe', title: 'Windows 安装包', sub: 'exe · x64 · NSIS 安装程序', icon: <IconMonitor /> },
@@ -97,7 +95,8 @@ function isValidField(key: StringConfigKey, value: string): boolean {
     case 'authUrl':
       return URL_RE.test(v)
     case 'dshVersion':
-    case 'installerVersion':
+    case 'pnpmVersion':
+    case 'pythonVersion':
       return VERSION_RE.test(v)
     case 'nodePackages':
       return VERSION_RE.test(v) && atLeastVersion(v, NODE_MIN_VERSION)
@@ -198,6 +197,7 @@ function TextField({
 
 export default function App() {
   const [config, setConfig] = useState<PackConfig>(DEFAULT_CONFIG)
+  const [sizes, setSizes] = useState<Record<number, string>>({})
   const [logs, setLogs] = useState<LogItem[]>([])
   const [packing, setPacking] = useState(false)
   const [status, setStatus] = useState<StatusKind>('idle')
@@ -233,6 +233,14 @@ export default function App() {
   /** 真实 onProgress：日志来自后端推送，阶段按稳定 phase 标识直映点亮 */
   const handleProgress = useCallback((p: PackProgress) => {
     const level: LogLevel = p.level === 'success' ? 'ok' : p.level === 'error' ? 'err' : p.level
+    if (p.download) {
+      const { received, total } = p.download
+      if (total == null && received === 0) return
+      const mb = (n: number) => Number((n / 1e6).toFixed(2)) + 'MB'
+      const size = mb(received) + ' / ' + (total == null ? '—' : mb(total))
+      setSizes((prev) => ({ ...prev, [PHASE_TO_STAGE[p.phase]]: size }))
+      return
+    }
     appendLog(level, p.message)
 
     const hint = PHASE_TO_STAGE[p.phase]
@@ -284,11 +292,11 @@ export default function App() {
   const allReady = pendingCount === 0
 
   const artifactName = useMemo(() => {
-    const version = config.installerVersion.trim() || 'x.y.z'
+    const version = config.dshVersion.trim() || 'x.y.z'
     const profile = config.profile.trim() || 'profile'
     const ext = config.packageType === 'windows-exe' ? 'win-x64.exe' : 'linux-x64.deb'
     return `dsh-${version}-${profile}-${ext}`
-  }, [config.installerVersion, config.profile, config.packageType])
+  }, [config.dshVersion, config.profile, config.packageType])
 
   const triggerShake = () => {
     setShake(false)
@@ -308,6 +316,7 @@ export default function App() {
     setStatus('building')
     setCompleted(false)
     setResultPath('')
+    setSizes({})
     setLogs([])
     stageCursorRef.current = -1
     setStageStates(STAGES.map(() => ''))
@@ -442,9 +451,11 @@ export default function App() {
 
               {/* 依赖与插件 */}
               <section className="section">
-                <div className="field-grid one-col">
-                  {textField('nodePackages', 'Node.js 版本', '例如 20.19.0', { mono: true })}
-                  <div className="field" data-field="pluginTargets">
+                <div className="field-grid runtimes">
+                  {textField('nodePackages', 'Node.js 版本', '24.9.0', { mono: true })}
+                  {textField('pnpmVersion', 'pnpm 版本', '11.28.5', { mono: true })}
+                  {textField('pythonVersion', 'Python 版本', '3.13.8', { mono: true })}
+                  <div className="field full" data-field="pluginTargets">
                     <label>挂载插件</label>
                     <div className="tag-input" onClick={focusPluginInput}>
                       {pluginTags.map((tag, i) => (
@@ -494,7 +505,6 @@ export default function App() {
                       </div>
                     )
                   })}
-                  {textField('installerVersion', '安装包版本', '例如 1.0.0', { mono: true })}
                 </div>
               </section>
             </div>
@@ -537,6 +547,7 @@ export default function App() {
                         {stageStates[i] === 'done' ? <IconCheck /> : stageStates[i] === 'fail' ? <IconCross /> : null}
                       </span>
                       <span className="st-name">{name}</span>
+                      {sizes[i] && <span className="st-size">（{sizes[i]}）</span>}
                     </li>
                   ))}
                 </ol>

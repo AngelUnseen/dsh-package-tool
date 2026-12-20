@@ -2,25 +2,67 @@ import { app, BrowserWindow, ipcMain, dialog } from 'electron'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import type { PackConfig, PackProgress } from '../shared/types'
-import { NODE_MIN_VERSION, atLeastVersion } from '../shared/constants'
+import { DEFAULT_CONFIG, type PackConfig, type PackProgress } from '../shared/types'
+import { NODE_MIN_VERSION, VERSION_RE, atLeastVersion } from '../shared/constants'
 import {
   checkDshVersion,
   checkNodeVersion,
-  fetchDshAndPnpm,
+  checkPnpmVersion,
+  checkPythonVersion,
+  fetchDsh,
+  installDsh,
+  fetchPnpm,
+  fetchPython,
+  writeRuntimeManifest,
   fetchNodeRuntime,
   archiveResources
 } from './pack/materials'
 import { assembleApp } from './pack/assemble'
-import { buildInstaller } from './pack/builder'
+import { runBuilder } from './pack/run-builder'
+import { appendFileSync } from 'node:fs'
 
 const CONFIG_FILE = () => join(app.getPath('userData'), 'pack-config.json')
 
 let mainWindow: BrowserWindow | null = null
 let packing = false
 
+function diagnostic(message: string) {
+  try {
+    appendFileSync(join(app.getPath('userData'), 'pack.log'), new Date().toISOString() + ' ' + message + '\n')
+  } catch {
+    // 日志目录不可写时仍允许报告原始错误。
+  }
+}
+
+process.on('uncaughtExceptionMonitor', (error) => diagnostic(error.stack ?? error.message))
+app.on('before-quit', () => diagnostic('工具退出，打包中=' + packing))
+
 function emit(progress: PackProgress) {
-  mainWindow?.webContents.send('pack:progress', progress)
+  if (progress.level === 'error') diagnostic(progress.message)
+  if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return
+  mainWindow.webContents.send('pack:progress', progress)
+}
+
+// 只接收当前表单字段。旧配置缺失的新版本号沿用默认值，IPC 必填项缺失则交给校验提示。
+function normalizeConfig(input: unknown, loading = false): PackConfig {
+  const raw = input && typeof input === 'object' ? input as Record<string, unknown> : {}
+  const config = { ...DEFAULT_CONFIG }
+  for (const key of Object.keys(config) as (keyof PackConfig)[]) {
+    const value = raw[key]
+    if (key === 'packageType') {
+      if (value === 'windows-exe' || value === 'fangde-deb') config[key] = value
+    } else if (typeof value === 'string') {
+      config[key] = value.trim()
+    } else if (!loading && key !== 'pnpmVersion' && key !== 'pythonVersion') {
+      config[key] = ''
+    }
+  }
+  return config
+}
+
+async function saveConfig(config: PackConfig) {
+  await mkdir(app.getPath('userData'), { recursive: true })
+  await writeFile(CONFIG_FILE(), JSON.stringify(config, null, 2), 'utf-8')
 }
 
 function validate(config: PackConfig): string | null {
@@ -30,7 +72,8 @@ function validate(config: PackConfig): string | null {
   if (!config.profile.trim()) return '请填写 profile'
   if (!config.nodePackages.trim()) return '请填写 Node.js 版本'
   if (!atLeastVersion(config.nodePackages, NODE_MIN_VERSION)) return `Node.js 版本需 ≥ ${NODE_MIN_VERSION}`
-  if (!config.installerVersion.trim()) return '请填写安装包版本'
+  if (![config.dshVersion, config.nodePackages, config.pnpmVersion, config.pythonVersion].every(v => VERSION_RE.test(v))) return '请填写有效的版本号'
+  if ((config.packageType === 'windows-exe' ? 'win32' : 'linux') !== process.platform) return '请在目标系统上构建对应平台的离线运行时'
   if (!config.outputDir.trim()) return '请选择输出目录'
   try {
     new URL(config.loginUrl)
@@ -41,9 +84,11 @@ function validate(config: PackConfig): string | null {
   return null
 }
 
-/** P2：真实取料 + 组装 + electron-builder。推送稳定 phase 标识，前端按标识点亮 5 步时间线。 */
+/** P2：真实取料 + 组装 + electron-builder。推送稳定 phase 标识，前端按标识点亮 时间线。 */
 async function runPack(config: PackConfig): Promise<void> {
   const stagingDir = await mkdtemp(join(tmpdir(), 'dsh-pack-'))
+  const progress = (received: number, total?: number) =>
+    emit({ phase, percent, level: 'info', message: '', download: { received, total } })
   let phase = 'check-dsh'
   let percent = 0
   const log = (message: string) => emit({ phase, percent, message, level: 'info' })
@@ -51,30 +96,54 @@ async function runPack(config: PackConfig): Promise<void> {
   try {
     phase = 'check-dsh'
     percent = 10
-    log(`检查 dsh ${config.dshVersion} 是否存在…`)
+    log(`检查 DSH 版本 ${config.dshVersion}…`)
     await checkDshVersion(config.dshVersion)
 
     phase = 'check-node'
     percent = 20
-    log(`检查 Node.js ${config.nodePackages} 运行时是否存在…`)
+    log(`检查 Node.js 版本 ${config.nodePackages}…`)
     await checkNodeVersion(config.nodePackages, process.platform)
+
+    phase = 'check-pnpm'
+    percent = 25
+    log('检查 pnpm 版本 ' + config.pnpmVersion + '…')
+    await checkPnpmVersion(config.pnpmVersion)
+
+    phase = 'check-python'
+    percent = 30
+    log('检查 Python 版本 ' + config.pythonVersion + '…')
+    const pythonBuild = await checkPythonVersion(config.pythonVersion)
 
     phase = 'download-dsh'
     percent = 35
-    log('连接 npmmirror，下载 DSH 发行包、依赖与 pnpm…')
-    await fetchDshAndPnpm(config.dshVersion, stagingDir, log)
+    log('下载 DSH 主包…')
+    await fetchDsh(config.dshVersion, stagingDir, progress)
 
     phase = 'download-node'
     percent = 55
     log('下载 Node.js 运行时并解压…')
-    await fetchNodeRuntime(config.nodePackages, process.platform, stagingDir, log)
+    await fetchNodeRuntime(config.nodePackages, process.platform, stagingDir, progress, log)
+
+    phase = 'download-pnpm'
+    percent = 65
+    log('下载 pnpm ' + config.pnpmVersion)
+    await fetchPnpm(config.pnpmVersion, stagingDir, progress)
+
+    phase = 'download-python'
+    percent = 75
+    log('下载 Python ' + config.pythonVersion)
+    await fetchPython(config.pythonVersion, pythonBuild, stagingDir, progress)
+    await writeRuntimeManifest(stagingDir, config)
 
     phase = 'build-installer'
     percent = 80
+    log('正在安装 DSH 依赖…')
+    await installDsh(stagingDir, log)
+    log('DSH 依赖安装完成')
     log('组装鉴权门、预热时序与插件挂载入口…')
     await archiveResources(stagingDir, log)
     await assembleApp(stagingDir, config, log)
-    const outputs = await buildInstaller(stagingDir, config, log)
+    const outputs = await runBuilder(stagingDir, config, log)
 
     percent = 100
     emit({
@@ -99,26 +168,25 @@ function registerIpc() {
   ipcMain.handle('config:load', async () => {
     try {
       const raw = await readFile(CONFIG_FILE(), 'utf-8')
-      return JSON.parse(raw)
+      return normalizeConfig(JSON.parse(raw), true)
     } catch {
       return null
     }
   })
 
-  ipcMain.handle('config:save', async (_event, config: PackConfig) => {
-    await mkdir(app.getPath('userData'), { recursive: true })
-    await writeFile(CONFIG_FILE(), JSON.stringify(config, null, 2), 'utf-8')
+  ipcMain.handle('config:save', async (_event, input: unknown) => {
+    await saveConfig(normalizeConfig(input))
     return true
   })
 
-  ipcMain.handle('pack:start', async (_event, config: PackConfig) => {
+  ipcMain.handle('pack:start', async (_event, input: unknown) => {
     if (packing) return { ok: false, error: '已有打包任务在进行中' }
-    const problem = validate(config)
-    if (problem) return { ok: false, error: problem }
-
     packing = true
-    await writeFile(CONFIG_FILE(), JSON.stringify(config, null, 2), 'utf-8')
     try {
+      const config = normalizeConfig(input)
+      const problem = validate(config)
+      if (problem) return { ok: false, error: problem }
+      await saveConfig(config)
       await runPack(config)
       return { ok: true }
     } catch (error) {
@@ -148,6 +216,10 @@ function createWindow() {
 
   // 桌面打包工具不需要 File/Edit/View 菜单栏
   mainWindow.setMenu(null)
+  mainWindow.webContents.on('render-process-gone', (_, details) => {
+    diagnostic('页面进程退出 ' + details.reason + ' ' + details.exitCode)
+    if (details.reason !== 'clean-exit') dialog.showErrorBox('打包工具页面异常退出', details.reason)
+  })
 
   if (process.env.ELECTRON_RENDERER_URL) {
     mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL)

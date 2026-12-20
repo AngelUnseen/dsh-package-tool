@@ -5,7 +5,7 @@
   "description": "GUI tool that builds offline dsh desktop installers for the intranet",
   "main": "./out/main/index.js",
   "scripts": {
-    "dev": "electron-vite dev",
+    "dev": "electron-vite dev --watch",
     "build": "electron-vite build",
     "preview": "electron-vite preview",
     "typecheck": "tsc -b --noEmit",
@@ -34,6 +34,7 @@
   },
   "build": {
     "appId": "com.internal.dsh-pack-tool",
+    "asar": false,
     "productName": "dsh-package-tool",
     "directories": {
       "output": "release"

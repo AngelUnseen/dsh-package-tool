@@ -14,7 +14,7 @@
 
 员工机可能已装任意版本 Node.js 或 DSH，生成的应用必须与之互不干扰：
 
-- 随包 Node 用**绝对路径**调用（`<安装目录>/runtime/node.exe <安装目录>/dsh/lib/bin.js web`），不依赖 PATH 中的 `node` / `dsh`，不改系统 PATH、不注册全局包。
+- 首次启动按版本解压到应用私有目录，设置子进程的 `DSH_PRIMARY_RUNTIME` 指向 `primary-runtime/`。该目录包含 `runtime.json` 和 `dependencies/{node,pnpm,python}`。通过绝对路径调用随包 Node，不改系统 PATH。
 - 子进程设 `DSH_HOME` 指向应用私有目录，使 profile / 凭据 / 插件与用户自己的 `~/.dsh` 隔离。已核实 DSH 0.2.2-rc.5 支持该变量，且它是 bootstrap-only（只能从继承环境传入，`.env` 无法覆盖）。
 - 清理继承来的 `NODE_OPTIONS` / `NODE_PATH`，仅在子进程 PATH 前置随包 Node 目录。
 - 插件安装固定 `--registry=<内网私服>` 并使用应用私有 npm 配置，避免用户全局 `.npmrc` 污染。
@@ -52,30 +52,33 @@ src/
 templates/app/   生成的应用模板：鉴权门 + dsh web 预热 + 插件挂载入口
 ```
 
-## 七项打包参数
+## 打包参数
 
 | 参数 | 说明 |
 | --- | --- |
-| dsh 版本 | 要打包的 DSH 发行版本 |
+| dsh 版本 | 同时用于应用版本、安装包版本及文件名 |
 | 内网登录页地址 | 未登录时窗口加载的页面 |
 | 内网鉴权接口地址 | 启动时请求，200 放行 / 401 跳登录 |
-| nodejs 包 | 随包固化的 npm 依赖 |
+| Node.js 版本 | 默认 24.9.0 |
+| pnpm 版本 | 默认 11.28.5，由随包 Node.js 执行 |
+| Python 版本 | 默认 3.13.8 |
 | 插件安装目标 | `dsh plugin --profile <p> add` 的安装目标列表 |
 | profile | `dsh --profile` 使用的环境名 |
 | 包类型 | Windows exe（x64）/ 方德 linux-x64.deb（electron-builder `linux` + `target: deb` + `arch: x64`） |
 
 ### P2 实现说明
 
-- 取料：npmmirror 下载 Node 24.9.0（zip / tar.xz，用系统 `tar.exe` 解压）+ `npm install` DSH 0.2.2-rc.5 与 pnpm 12.30.1，并补跑 pnpm `install.js` 生成原生二进制（保证员工机离线装插件）。
+- 在目标系统上构建 x64 包。DSH 主包、Node.js、pnpm 从 npmmirror 下载，pnpm 需提供 `bin/pnpm.mjs`。Windows 使用 [Python 官方嵌入包](https://www.python.org/ftp/python/3.13.8/)，不含 pip 和第三方库。Linux 从 uv 发行清单获取对应的 python-build-standalone 并校验 SHA-256。
+- 下载节点按响应流的实际字节数更新，每 MB 按 1,000,000 字节计算。等待时仅显示节点名，下载时实时显示已下载量和总量。总量未知时显示“125MB / —”，完成后按实际大小显示“300MB / 300MB”。DSH 下载量只统计主包，生成安装包时由 npm 安装依赖，详情见运行日志。
 - 物料以单个压缩包随安装包分发，生成的应用首次启动时解压到应用私有目录；避免安装器逐文件复制大量 EXE。
 - 生成应用模板在 `templates/app/`：先显示加载页 → 解压 → 显示企业登录页 → 并行预热本机 `dsh web`（`127.0.0.1:3080`）→ 登录通过直接导航；`DSH_HOME` 隔离、退出级联终止子进程、插件安装通过 `runCli({ packageManager })` 注入随包运行时。
-- 生成应用的构建配置统一放在 `src/main/pack/builder.ts`。electron-builder 24.13.3 通过 `extraResources` 复制小文件 `app-config.json`。大物料在 `afterPack` 中硬链接到 `resources/`，跨卷等不支持硬链接的情况使用流式写入。这样可以避开本机反复报 EBUSY 的 `copyfile` 路径。构建期间不要修改物料。
+- 打包工具自身使用普通文件目录，便于独立的 Node 子进程加载构建依赖。子进程关闭 Electron 的 ASAR 虚拟文件系统，生成的应用仍使用 ASAR。生成应用的构建配置统一放在 `src/main/pack/builder.ts`。electron-builder 24.13.3 通过 `extraResources` 复制 `app-config.json` 和 `plugin-launcher.js`。大物料在 `afterPack` 中硬链接到 `resources/`，跨卷等不支持硬链接的情况使用流式写入。这样可以避开本机反复报 EBUSY 的 `copyfile` 路径。构建期间不要修改物料。
 - 只导出目标安装包，忽略 `.blockmap`。先写输出目录下的临时文件，再重命名。未设置 `WIN_CSC_LINK` 或 `CSC_LINK` 时跳过 Windows 主程序签名和资源编辑，避免 winCodeSign 解压符号链接需要额外权限。此时主程序保留 Electron 默认图标和版本资源。
 
 ## 实施阶段
 
 - [x] P1 GUI 骨架：表单 + 配置落盘 + 主进程占位进度
-- [ ] P2 取料与组装：Windows x64 已复用真实物料生成 NSIS 安装包并核对内嵌压缩包，GUI 全流程待验收
+- [ ] P2 取料与组装：Windows x64 已从头取料、构建 NSIS 安装包并核对内嵌压缩包，已用旧配置从 GUI 点击打包验证产出，目标机安装待验收
 - [ ] P3 守卫层：鉴权门 + dsh web 预热 + 级联清理（写入生成的应用模板）
 - [ ] P4 插件挂载：安装后从内网私服 `dsh plugin add`
 - [ ] P5 方德真机验证
