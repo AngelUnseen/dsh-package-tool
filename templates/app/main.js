@@ -10,12 +10,11 @@ const dataDir = path.join(app.getPath('appData'), 'dsh-offline', config.profile)
 fs.mkdirSync(dataDir, { recursive: true })
 app.setPath('userData', dataDir)
 if (process.platform === 'win32') app.setAppUserModelId('com.internal.dsh.offline')
-const resourcesDir = path.join(packagedResources, 'app.asar.unpacked', 'dsh')
+const resourcesDir = path.join(__dirname, 'dsh')
 const runtime = path.join(packagedResources, 'runtime')
 const primaryRuntime = path.join(runtime, 'primary-runtime')
 const dependencies = path.join(primaryRuntime, 'dependencies')
 const nodeDir = path.join(dependencies, 'node', 'bin')
-const nodeBinary = path.join(nodeDir, process.platform === 'win32' ? 'node.exe' : 'node')
 // 与 DSH CLI 共用数据根目录。Electron 的企业登录 Cookie 和日志仍归本应用管理。
 const home = require('node:os').homedir()
 const configuredHome = process.env.DSH_HOME?.trim() || '~/.dsh'
@@ -25,7 +24,7 @@ const host = config.webHost || '127.0.0.1'
 const port = Number(config.webPort || 3080)
 const webUrl = `http://${host}:${port}`
 
-const dshBinary = path.join(resourcesDir, 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js')
+const dshLauncher = path.join(runtime, 'cli', 'plugin-launcher.js')
 let gate
 let workspace
 let tray
@@ -60,7 +59,9 @@ function childEnv(extra = {}) {
   const env = { ...process.env, ...extra }
   env.DSH_HOME = dshHome
   env.DSH_RESOURCES_DIR = resourcesDir
-  delete env.ELECTRON_RUN_AS_NODE
+  // 使用 Electron 的 Node 模式读取 app.asar 内的 ESM 和原生模块。
+  env.ELECTRON_RUN_AS_NODE = '1'
+  delete env.ELECTRON_NO_ASAR
   env.NODE_OPTIONS = ''
   env.NODE_PATH = ''
   delete env.PYTHONHOME
@@ -99,14 +100,14 @@ async function prepareProfile() {
   // --from-default-profile 会覆盖已有配置，仅用于首次创建。
   if (fs.existsSync(profile) && fs.readdirSync(profile).length) throw new Error('配置目录不完整，请检查 ' + profile)
   const { execFile } = require('node:child_process')
-  await require('node:util').promisify(execFile)(nodeBinary, [
-    dshBinary, '--profile', config.profile, '--from-default-profile', 'web', '--help'
+  await require('node:util').promisify(execFile)(process.execPath, [
+    dshLauncher, '--profile', config.profile, '--from-default-profile', 'web', '--help'
   ], { cwd: dshHome, env: childEnv(), windowsHide: true, timeout: 60000 })
 }
 
 function startWeb() {
   const args = ['--profile', config.profile, '--no-open', '--host', host, '--port', String(port)]
-  webChild = spawn(nodeBinary, [dshBinary, ...args], {
+  webChild = spawn(process.execPath, [dshLauncher, ...args], {
     cwd: dshHome,
     env: childEnv(),
     windowsHide: true,
@@ -239,10 +240,9 @@ function installPluginsIfNeeded() {
   const marker = path.join(dataDir, '.plugins-installed-' + key)
   if (targets.length === 0 || fs.existsSync(marker)) return Promise.resolve()
 
-  const pluginLauncher = path.join(runtime, 'cli', 'plugin-launcher.js')
   const args = ['plugin', '--profile', config.profile, 'add', ...targets]
   return new Promise((resolve, reject) => {
-    const child = pluginChild = spawn(nodeBinary, [pluginLauncher, ...args], {
+    const child = pluginChild = spawn(process.execPath, [dshLauncher, ...args], {
       cwd: dshHome,
       env: childEnv(),
       windowsHide: true
@@ -356,10 +356,15 @@ function setupTray() {
   tray.on('click', restore)
 }
 
-if (!app.requestSingleInstanceLock()) {
+// 同一配置可能由多个安装目录共用，卸载请求仅交给本目录的实例。
+const uninstallRequest = process.argv.includes('--quit-for-uninstall')
+if (!app.requestSingleInstanceLock({ uninstallRequest, executable: process.execPath }) || uninstallRequest) {
   app.quit()
 } else {
-  app.on('second-instance', restore)
+  app.on('second-instance', (_event, _argv, _cwd, data) => {
+    if (!data?.uninstallRequest) return restore()
+    if (data.executable?.toLowerCase() === process.execPath.toLowerCase()) app.quit()
+  })
   app.on('activate', restore)
   app.on('before-quit', () => {
     stopping = true

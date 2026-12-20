@@ -139,7 +139,8 @@ Section "Install"
   IfErrors fail
   IfFileExists "$INSTDIR\${EXE}" 0 fail
   IfFileExists "$INSTDIR\resources\runtime\primary-runtime\runtime.json" 0 fail
-  IfFileExists "$INSTDIR\resources\app.asar.unpacked\dsh\node_modules\@deepseek-ai\dsh\lib\bin.js" 0 fail
+  IfFileExists "$INSTDIR\resources\app.asar" 0 fail
+  IfFileExists "$INSTDIR\resources\runtime\cli\plugin-launcher.js" 0 fail
   WriteUninstaller "$INSTDIR\${UNEXE}"
   IfErrors fail
   !insertmacro identify
@@ -181,35 +182,71 @@ Section "Uninstall"
   StrCmp $0 "$INSTDIR" +2
   Abort
   InitPluginsDir
-  DetailPrint "正在清理已安装的文件…"
-  SetDetailsPrint none
   SetOutPath "$TEMP"
+  StrCpy $4 "$TEMP\dsh-uninstall-$R9.log"
+  System::Call 'kernel32::GetTickCount() i.r6'
+  DetailPrint "正在检查本目录的应用和后台服务…"
+  System::Call 'kernel32::SetEnvironmentVariableW(w "DSH_UNINSTALL_ROOT", w "$INSTDIR") i.r0'
+  StrCmp $0 0 fail
+  ; 通过本目录的 Electron 单实例通道通知托盘退出，不按名称强杀其他安装。
+  StrCpy $5 "$SYSDIR\WindowsPowerShell\v1.0\powershell.exe"
+  IfFileExists "$WINDIR\SysNative\WindowsPowerShell\v1.0\powershell.exe" 0 +2
+  StrCpy $5 "$WINDIR\SysNative\WindowsPowerShell\v1.0\powershell.exe"
+  nsExec::ExecToLog /TIMEOUT=20000 '"$5" -NoProfile -NonInteractive -Command "$$ErrorActionPreference = $\'Stop$\'; $$root = $$env:DSH_UNINSTALL_ROOT; $$exe = Join-Path $$root $\'DeepSeek Harness.exe$\'; $$node = Join-Path $$root $\'resources\runtime\primary-runtime\dependencies\node\bin\node.exe$\'; $$running = @(Get-Process | Where-Object { $$_.Path -in $$exe,$$node }); if ($$running.Path -contains $$exe) { Start-Process -FilePath $$exe -ArgumentList $\'--quit-for-uninstall$\' }; foreach ($$p in $$running) { if (!$$p.WaitForExit(8000)) { exit 2 } }; exit 0"'
+  Pop $0
+  StrCmp $0 "0" ready
+  MessageBox MB_ICONSTOP|MB_OK "无法确认应用已退出。请从托盘退出本目录的 DeepSeek Harness 并关闭相关服务后重试。错误码 $0" /SD IDOK
+  SetErrorLevel 2
+  Abort
+  ready:
+  DetailPrint "正在清理已安装的文件，日志位于 $4"
   File /oname=$PLUGINSDIR\files.txt "${PROJECT_DIR}\installed-files.txt"
   File /oname=$PLUGINSDIR\cleanup.cjs "${PROJECT_DIR}\cleanup.cjs"
+  IfFileExists "$INSTDIR\resources\runtime\primary-runtime\dependencies\node\bin\node.exe" 0 fallback
   CopyFiles /SILENT "$INSTDIR\resources\runtime\primary-runtime\dependencies\node\bin\node.exe" "$PLUGINSDIR"
-  nsExec::Exec '"$PLUGINSDIR\node.exe" "$PLUGINSDIR\cleanup.cjs" "$INSTDIR"'
+  IfFileExists "$PLUGINSDIR\node.exe" 0 fallback
+  System::Call 'kernel32::SetEnvironmentVariableW(w "UV_THREADPOOL_SIZE", w "16")'
+  nsExec::ExecToLog '"$PLUGINSDIR\node.exe" "$PLUGINSDIR\cleanup.cjs" "$INSTDIR" "$4"'
   Pop $0
   StrCmp $0 "0" cleaned
-  ; 随包 Node 缺失或文件占用时回退到清单逐项清理。
+  StrCmp $0 "error" fallback fail
+  fallback:
+  DetailPrint "Node 不可用，使用清单逐项清理…"
+  StrCpy $7 0
+  SetDetailsPrint none
+  ClearErrors
   FileOpen $1 "$PLUGINSDIR\files.txt" r
   IfErrors fail
   loop:
     ClearErrors
     FileReadUTF16LE $1 $2
     IfErrors done
+    IntOp $7 $7 + 1
+    IntOp $0 $7 % 1000
+    ${If} $0 == 0
+      SetDetailsPrint both
+      DetailPrint "已读取 $7 条清单记录"
+      SetDetailsPrint none
+    ${EndIf}
     StrCpy $3 $2 1
     StrCpy $2 $2 -2
     StrCpy $2 $2 "" 1
     StrCmp $3 "D" dir
     Delete "$INSTDIR\$2"
+    IfFileExists "$INSTDIR\$2" fallbackFailed
     Goto loop
   dir:
     RMDir "$INSTDIR\$2"
     Goto loop
+  fallbackFailed:
+    FileClose $1
+    Goto fail
   done:
     FileClose $1
   cleaned:
     SetDetailsPrint both
+    StrCpy $5 "success"
+    Call un.LogElapsed
     ReadRegDWORD $0 HKCU "${KEY}" "DesktopLink"
     StrCmp $0 1 0 +2
     Delete "$DESKTOP\${PRODUCT_NAME}.lnk"
@@ -222,7 +259,23 @@ Section "Uninstall"
     RMDir "$INSTDIR"
     Goto finish
   fail:
+    SetDetailsPrint both
+    StrCpy $5 "failed"
+    Call un.LogElapsed
+    MessageBox MB_ICONSTOP|MB_OK "卸载未完成，请关闭占用文件的程序后重试。清理日志 $4" /SD IDOK
     SetErrorLevel 1
     Abort
   finish:
 SectionEnd
+
+Function un.LogElapsed
+  System::Call 'kernel32::GetTickCount() i.r0'
+  IntOp $0 $0 - $6
+  DetailPrint "清理耗时 $0 ms"
+  FileOpen $1 "$4" a
+  IfErrors done
+  FileSeek $1 0 END
+  FileWrite $1 "Uninstall $5, elapsed $0 ms$\r$\n"
+  FileClose $1
+  done:
+FunctionEnd

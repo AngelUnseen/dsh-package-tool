@@ -36,19 +36,32 @@ export async function buildInstaller(
         electronVersion: '44.11.5',
         defaultArch: 'x64',
         directories: { output: workOutput },
-        files: ['main.js', 'index.html', 'app-config.json'],
+        files: [
+          'main.js', 'index.html', 'app-config.json',
+          {
+            from: 'resources/node_modules',
+            to: 'dsh/node_modules',
+            filter: ['**/*', '!.bin/**', '!.package-lock.json']
+          }
+        ],
+        // 保留 npm 未提升的嵌套依赖。原生库、辅助程序及其配套文件需要真实路径。
+        includeSubNodeModules: true,
+        asar: { smartUnpack: false },
+        asarUnpack: [
+          '**/node_modules/{node-pty,koffi,@koromix/*,@img/*,@vscode/ripgrep*,@swc/core-*,node-addon-require-builtin-*,sherpa-onnx-*}/**/*',
+          '**/node_modules/@deepseek-ai/{libreoffice-kit*,dsh-app-cast,dsh-cua-*,dsh-session-log-export}/**/*',
+          '**/node_modules/{base64-js,brotli,clone,dfa,fast-deep-equal,fflate,fontkit,pako,restructure,saxes,tiny-inflate,unicode-properties,unicode-trie,xmlchars}/**/*',
+          '**/*.{node,dll,exe,so,so.*,dylib}'
+        ],
         npmRebuild: false,
         extraResources: ['icon.png', 'tray.ico', 'icon.ico'],
         afterPack: async ({ appOutDir }) => {
           const root = join(appOutDir, 'resources')
           const runtime = join(root, 'runtime')
-          const dsh = join(root, 'app.asar.unpacked', 'dsh')
           await mkdir(join(runtime, 'cli'), { recursive: true })
           await mkdir(join(runtime, 'bin'), { recursive: true })
-          await mkdir(dsh, { recursive: true })
           // staging 与输出目录同卷，直接移动已准备好的目录，避免逐个复制大文件。
           await rename(join(stagingDir, 'resources', 'primary-runtime'), join(runtime, 'primary-runtime'))
-          await rename(join(stagingDir, 'resources', 'node_modules'), join(dsh, 'node_modules'))
           await rename(join(stagingDir, 'plugin-launcher.js'), join(runtime, 'cli', 'plugin-launcher.js'))
           await writeFile(join(runtime, 'versions.json'), JSON.stringify({
             schemaVersion: 1, node: config.nodePackages, pnpm: config.pnpmVersion, python: config.pythonVersion

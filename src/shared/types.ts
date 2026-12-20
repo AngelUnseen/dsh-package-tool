@@ -15,9 +15,22 @@ export interface PackConfig {
   pythonVersion: string
 }
 
-export function installerName(config: PackConfig): string {
-  const suffix = config.packageType === 'windows-exe' ? 'win-x64.exe' : 'linux-x64.deb'
-  return `dsh-${config.productVersion.trim()}-${config.profile.trim()}-${suffix}`
+export const INSTALLER_SUFFIX: Record<PackageType, string> = {
+  'windows-exe': 'win-x64.exe',
+  'fangde-deb': 'linux-x64.deb'
+}
+
+type InstallerFields = Pick<PackConfig, 'productVersion' | 'profile' | 'packageType'>
+
+export function installerName(config: InstallerFields): string {
+  return `dsh-${config.productVersion.trim()}-${config.profile.trim()}-${INSTALLER_SUFFIX[config.packageType]}`
+}
+
+export function installerPreview(config: Partial<InstallerFields>): string {
+  const version = config.productVersion?.trim() || '<应用版本>'
+  const profile = config.profile?.trim() || '<profile>'
+  const suffix = config.packageType && INSTALLER_SUFFIX[config.packageType]
+  return `dsh-${version}-${profile}-${suffix || '<安装包环境>'}`
 }
 
 export interface PackProgress {

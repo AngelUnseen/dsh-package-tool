@@ -1,34 +1,90 @@
-// 从卸载器的临时目录运行。只处理内嵌清单，不递归删除用户新增文件。
+// 从卸载器临时目录运行。清单外文件和非空目录始终保留。
 const fs = require('node:fs/promises')
 const path = require('node:path')
+const { appendFileSync } = require('node:fs')
+const { setTimeout: delay } = require('node:timers/promises')
 
-async function cleanup(root) {
-  const manifest = await fs.readFile(path.join(__dirname, 'files.txt'), 'utf16le')
+async function cleanup(root, manifest, report) {
   const files = []
-  const dirs = []
+  const levels = new Map()
+  const deferred = []
+  const node = path.join(root, 'resources/runtime/primary-runtime/dependencies/node/bin/node.exe')
   for (const line of manifest.split('\r\n')) {
     if (!line) continue
     const target = path.resolve(root, line.slice(1))
-    if (!target.startsWith(root + path.sep)) throw new Error('Invalid installation path')
-    if (line[0] === 'D') dirs.push(target)
+    if (!/^[DF]/.test(line) || !target.startsWith(root + path.sep)) throw new Error('Invalid manifest')
+    if (line[0] === 'D') {
+      const depth = target.split(path.sep).length
+      if (!levels.has(depth)) levels.set(depth, [])
+      levels.get(depth).push(target)
+    } else if (target === node) deferred.push(target)
     else files.push(target)
   }
-  // 限制并发请求数量，文件删除完后按深度从下往上删除空目录。
+
+  const total = files.length + deferred.length + [...levels.values()].reduce((sum, list) => sum + list.length, 0)
+  let completed = 0
+  let failed = 0
+  let lastUpdate = Date.now()
+  report('Entries: ' + total)
   async function remove(list, operation) {
-    await Promise.all(Array.from({ length: 8 }, async () => {
-      while (list.length) {
-        try {
-          await operation(list.pop())
-        } catch (error) {
-          if (error.code !== 'ENOENT' && error.code !== 'ENOTEMPTY') process.exitCode = 1
-        }
+    const waits = [0, 250, 750, 1500]
+    for (const wait of waits) {
+      if (!list.length) return
+      if (wait) {
+        report('Retry: ' + list.length)
+        await delay(wait)
       }
-    }))
+      const retry = []
+      await Promise.all(Array.from({ length: Math.min(16, list.length) }, async () => {
+        while (list.length) {
+          const target = list.pop()
+          try {
+            await operation(target)
+          } catch (error) {
+            if (error.code !== 'ENOENT' && !(operation === fs.rmdir && error.code === 'ENOTEMPTY')) {
+              if (wait !== waits.at(-1)) {
+                retry.push(target)
+                continue
+              }
+              failed++
+              report('Failed ' + error.code + ' ' + path.relative(root, target), true)
+            }
+          }
+          completed++
+          if (Date.now() - lastUpdate >= 500 || completed === total) {
+            report('Processed ' + completed + '/' + total + ' (' + Math.floor(completed * 100 / total) + '%)')
+            lastUpdate = Date.now()
+          }
+        }
+      }))
+      list = retry
+    }
   }
   await remove(files, fs.unlink)
-  const levels = []
-  for (const dir of dirs) (levels[dir.split(path.sep).length] ??= []).push(dir)
-  for (const level of levels.reverse()) if (level) await remove(level, fs.rmdir)
+  // 文件仍被占用时保留运行时，下一次卸载仍能并行清理。
+  if (!failed) {
+    await remove(deferred, fs.unlink)
+    for (const depth of [...levels.keys()].sort((a, b) => b - a)) await remove(levels.get(depth), fs.rmdir)
+  }
+  report('Processed ' + completed + '/' + total + ', failed: ' + failed)
+  return failed
 }
 
-cleanup(path.resolve(process.argv[2])).catch(() => { process.exitCode = 1 })
+if (require.main === module) {
+  const started = Date.now()
+  const report = (message, logOnly = false) => {
+    const line = '+' + (Date.now() - started) + 'ms ' + message
+    if (!logOnly) console.log(line)
+    appendFileSync(process.argv[3], line + '\r\n')
+  }
+  async function run() {
+    report(new Date().toISOString() + ' cleanup')
+    const manifest = await fs.readFile(path.join(__dirname, 'files.txt'), 'utf16le')
+    if (await cleanup(path.resolve(process.argv[2]), manifest, report)) process.exitCode = 2
+  }
+  run().catch(error => {
+    process.exitCode = 1
+    report(String(error))
+  })
+}
+module.exports = cleanup

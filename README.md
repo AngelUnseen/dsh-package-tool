@@ -14,7 +14,7 @@
 
 生成应用使用独立运行时，与官方 DSH 共用用户数据。
 
-- 安装时直接部署运行时，设置子进程的 `DSH_PRIMARY_RUNTIME` 指向 `resources/runtime/primary-runtime/`。该目录包含 `runtime.json` 和 `dependencies/{node,pnpm,python}`。通过绝对路径调用随包 Node，不改系统 PATH。
+- 安装时直接部署运行时，设置子进程的 `DSH_PRIMARY_RUNTIME` 指向 `resources/runtime/primary-runtime/`。该目录包含 `runtime.json` 和 `dependencies/{node,pnpm,python}`。初始化 profile、启动 Web 和调用插件 CLI 时使用 Electron 的 Node 模式读取 ASAR。pnpm 仍通过绝对路径调用随包 Node，不改系统 PATH。
 - DSH 服务、profile 初始化和插件安装共用用户的 `DSH_HOME`，未设置时使用 `~/.dsh`。凭据、会话、存储共用同一数据根。不同名称的 profile 各自管理配置和插件，同名 profile 的修改会互相影响。
 - 清理继承来的 `NODE_OPTIONS` / `NODE_PATH`，仅在子进程 PATH 前置随包 Node 目录。
 - 插件安装固定 `--registry=<内网私服>` 并使用应用私有 npm 配置，避免用户全局 `.npmrc` 污染。
@@ -77,10 +77,11 @@ templates/app/   生成的应用模板：鉴权门 + dsh web 预热 + 插件挂�
 - 安装器内嵌离线应用压缩包，安装时将其释放至 NSIS 临时目录再解压到选定路径。安装无需联网。运行时仍需访问企业鉴权服务，额外插件的首次安装需可访问包源。
 
 - 安装包文件名示例为 `dsh-1.2.3-pmx-win-x64.exe`。应用默认目录为 `%LOCALAPPDATA%\Programs\DeepSeek Harness`，点击“浏览”选择父目录时，自动追加一次 `DeepSeek Harness`。也可直接输入完整路径。最终目录须为空。每个路径有独立卸载项。可分别勾选桌面和开始菜单快捷方式，名称固定为 `DeepSeek Harness`，已有同名快捷方式会保留。
-- 卸载器将随包 Node.js 复制到临时目录，按内嵌清单并发删除安装文件，再逐层清理空目录。Node.js 缺失或执行失败时回退到 NSIS 逐项清理。安装后新增的文件和非空目录会保留。
+- 卸载器通过 Windows PowerShell 检查本目录的应用及随包 Node 进程，通知托盘应用退出。进程未退出时会停止卸载。清理阶段使用临时复制的 Node.js 按清单并发删除文件，再逐层清理空目录，保留新增文件和非空目录。仅 Node 缺失、复制失败或无法启动时使用 NSIS 逐项清理。
+- 并行清理仅重试失败项，最多重试三次。仍有失败时保留卸载入口，可解除占用后重试。卸载详情显示已处理条数，耗时及失败记录见 `%TEMP%\dsh-uninstall-<安装路径哈希前八位>.log`。
 - 与本机官方 Desktop 分开安装。请勿用旧版安装器覆盖新目录，也不要将个人文件保存在旧版安装目录内，旧卸载器仍可能递归清理目录。
 - 主程序和卸载程序分别为 `DeepSeek Harness.exe` 和 `Uninstall DeepSeek Harness.exe`。图标取自本机 DeepSeek Harness，内网应用使用独立的 AppUserModelID。未配置证书时由 resedit 写入主程序图标和版本信息。自定义 NSIS 脚本生成的卸载器未单独签名。
-- 打包工具使用独立 Node 子进程运行 electron-builder。构建输出和物料同卷，afterPack 直接移动目录。主进程、鉴权配置和状态页打入 `resources/app.asar`，DSH 依赖放在 `resources/app.asar.unpacked/dsh/node_modules`，启动器放在 `resources/runtime/cli`。不复制官方更新通道或签名。
+- 打包工具使用独立 Node 子进程运行 electron-builder。主进程、鉴权配置、状态页和 `dsh/node_modules` 一起打入 `resources/app.asar`。原生模块、外部程序和配套依赖按 `src/main/pack/builder.ts` 的 `asarUnpack` 规则放在 `resources/app.asar.unpacked/dsh/node_modules`，具体数量随平台和 DSH 版本变化。afterPack 将运行时和 CLI 启动器移到 `resources/runtime`。不复制官方更新通道或签名。
 - 默认配置路径为 `%USERPROFILE%\.dsh\profiles\<profile>`。首次启动优先使用已有 profile。目标目录不存在时，若旧版私有目录中有对应配置，复制该 profile 并保留原件，否则从 web 模板初始化自定义 profile。旧版私有凭据、会话和存储保留在 `%APPDATA%\dsh-offline\<profile>\dsh-home`，不自动合并到官方数据。企业登录 Cookie、插件安装标记和启动日志仍放在 `%APPDATA%\dsh-offline\<profile>`。
 - 企业鉴权窗口与隐藏的工作台窗口使用独立会话，同时启动鉴权检查和本地预热。工作台使用本地服务提供的会话地址。鉴权返回 200 且工作台加载完成后才显示，401 打开登录页，网络异常和其他状态码提供重试。鉴权通过后，同一进程从托盘恢复直接显示工作台。通过托盘菜单“退出”关闭本地服务，下次启动重新鉴权。插件在工作台打开后后台安装，可能需要下次启动才能生效。启动异常请检查 `startup.log`。
 

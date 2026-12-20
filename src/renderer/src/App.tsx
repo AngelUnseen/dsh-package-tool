@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ClipboardEvent, KeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react'
-import { DEFAULT_CONFIG, installerName, type PackConfig, type PackProgress, type PackageType } from '../../shared/types'
+import { DEFAULT_CONFIG, INSTALLER_SUFFIX, installerPreview, type PackConfig, type PackProgress, type PackageType } from '../../shared/types'
 import { Changelog } from './Changelog'
 import { NODE_MIN_VERSION, VERSION_RE, validProfile, atLeastVersion } from '../../shared/constants'
 
@@ -85,8 +85,8 @@ const LEVEL_LABEL: Record<LogLevel, string> = {
 const URL_RE = /^https?:\/\/\S+$/i
 
 const TYPE_CARDS: Array<{ value: PackageType; title: string; sub: string; icon: ReactNode }> = [
-  { value: 'windows-exe', title: 'Windows 安装包', sub: 'exe · x64 · NSIS 安装程序', icon: <IconMonitor /> },
-  { value: 'fangde-deb', title: '方德桌面安装包', sub: 'linux-x64.deb · 信创环境', icon: <IconShield /> }
+  { value: 'windows-exe', title: 'Windows 安装包', sub: INSTALLER_SUFFIX['windows-exe'], icon: <IconMonitor /> },
+  { value: 'fangde-deb', title: '方德 安装包', sub: INSTALLER_SUFFIX['fangde-deb'], icon: <IconShield /> }
 ]
 
 /* ------------------------------------------------------------------ */
@@ -293,7 +293,6 @@ export default function App() {
   }
 
   const invalidFields = REQUIRED_FIELDS.filter(key => !isValidField(key, config[key]))
-  const pendingCount = invalidFields.filter(key => checks[key] === 'checked').length
 
   const triggerShake = () => {
     setShake(false)
@@ -439,7 +438,7 @@ export default function App() {
                 <div className="field-grid runtimes" style={{ marginTop: 16 }}>
                   {textField('dshVersion', 'dsh 版本', '例如 0.2.2-rc.5')}
                   {textField('productVersion', '应用版本', '例如 1.0.0')}
-                  {textField('profile', 'profile 环境名', '例如 web')}
+                  {textField('profile', 'profile', '例如 web')}
                 </div>
               </section>
 
@@ -514,11 +513,7 @@ export default function App() {
             {/* 底部操作栏 */}
             <div className="form-actions">
               <span className="gate-hint">
-                {!invalidFields.length ? (
-                  <><IconBox />安装包预览 <b className="ap-name">{installerName(config)}</b></>
-                ) : pendingCount > 0 ? (
-                  <><IconInfo />还有 <b>{pendingCount}</b> 项必填待完善</>
-                ) : null}
+                <IconBox />安装包预览 <b className="ap-name">{installerPreview(config)}</b>
               </span>
               <span className="spacer" />
               <button

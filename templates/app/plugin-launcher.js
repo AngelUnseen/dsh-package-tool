@@ -14,7 +14,9 @@ async function main() {
     NODE_PATH: ''
   }
   if (!fs.existsSync(pnpmCli)) throw new Error('随包 pnpm 缺失')
-  const packageManager = { command: process.execPath, args: [pnpmCli], env }
+  const node = path.join(process.env.DSH_PRIMARY_RUNTIME, 'dependencies', 'node', 'bin',
+    process.platform === 'win32' ? 'node.exe' : 'node')
+  const packageManager = { command: node, args: [pnpmCli], env }
 
   await runCli({ packageManager })
 }
