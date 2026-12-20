@@ -17,12 +17,12 @@
   </style>
 </head>
 <body>
-  <main><i></i><h1>DeepSeek Harness</h1><p>正在启动…</p><button hidden>重新验证</button></main>
+  <main><i></i><h1>DeepSeek Harness</h1><p>正在启动DeepSeek Harness</p><button hidden>重新验证</button></main>
   <script>
     const params = new URLSearchParams(location.search)
     if (params.get('error') === '1') {
       document.body.className = 'error'
-      document.querySelector('h1').textContent = '工作台启动失败'
+      document.querySelector('h1').textContent = params.get('retry') === '1' ? '登录验证失败' : '工作台启动失败'
     }
     const retry = document.querySelector('button')
     retry.hidden = params.get('retry') !== '1'

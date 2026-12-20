@@ -2,13 +2,13 @@ import { app } from 'electron'
 import { cp, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { PackConfig } from '../../shared/types'
-import { DSH_WEB_HOST, DSH_WEB_PORT } from '../../shared/constants'
+import { DSH_WEB_HOST, DSH_WEB_PORT, getAuthMethod } from '../../shared/constants'
 import type { LogFn } from './materials'
 
 /** 把生成应用的模板复制到 staging，并注入配置与产物元信息 */
-export async function assembleApp(stagingDir: string, config: PackConfig, log?: LogFn): Promise<void> {
-  const templateDir = join(app.getAppPath(), 'templates', 'app')
-  log?.('正在配置登录页面和插件…')
+export async function assembleApp(stagingDir: string, config: PackConfig, log?: LogFn, root = app.getAppPath()): Promise<void> {
+  const templateDir = join(root, 'templates', 'app')
+  log?.('正在配置鉴权方式和插件…')
   await cp(templateDir, stagingDir, { recursive: true })
 
   const packageJsonPath = join(stagingDir, 'package.json')
@@ -27,10 +27,19 @@ export async function assembleApp(stagingDir: string, config: PackConfig, log?: 
   }
   await writeFile(packageJsonPath, JSON.stringify(walk(packageJson), null, 2), 'utf-8')
 
+  const method = getAuthMethod(config.authMethod)
   const appConfig = {
     productVersion: config.productVersion,
-    loginUrl: config.loginUrl,
-    authUrl: config.authUrl,
+    authBaseUrl: config.authBaseUrl,
+    authMethod: config.authMethod,
+    // 注入所选鉴权方式的接口路径，生成应用按此发请求；同协议的新方式无需改应用代码。
+    authPaths: {
+      me: method.mePath,
+      csrf: method.csrfPath,
+      localLogin: method.localLoginPath,
+      directLogin: method.directLoginPath,
+      methods: method.methodsPath
+    },
     profile: config.profile,
     pluginTargets: config.pluginTargets,
     dshVersion: config.dshVersion,
@@ -41,4 +50,16 @@ export async function assembleApp(stagingDir: string, config: PackConfig, log?: 
     webPort: DSH_WEB_PORT
   }
   await writeFile(join(stagingDir, 'app-config.json'), JSON.stringify(appConfig, null, 2), 'utf-8')
+  // 与启动器的解析规则一致，通过数据文件传递插件名，避免将输入拼入 NSIS 脚本。
+  const plugins = String(config.pluginTargets || '')
+    .split(/[\n,]/)
+    .map(item => item.trim())
+    .filter(item => item && !item.startsWith('--'))
+  if (config.packageType === 'fangde-deb') {
+    const script = join(stagingDir, 'deb-postinstall.sh')
+    const template = await readFile(script, 'utf8')
+    await writeFile(script, template.replace('__HAS_PLUGINS__', plugins.length ? 'yes' : 'no'))
+  } else {
+    await writeFile(join(stagingDir, 'plugin-targets.txt'), plugins.join('\r\n'), 'utf16le')
+  }
 }

@@ -1,11 +1,16 @@
 /** windows-exe = NSIS x64；fangde-deb = electron-builder linux + deb + x64 */
 export type PackageType = 'windows-exe' | 'fangde-deb'
 
+/** 鉴权方式：可插拔，新增同协议鉴权时在 constants.AUTH_METHODS 增加一项即可 */
+export type AuthMethod = 'dshhub'
+
 export interface PackConfig {
   productVersion: string
   dshVersion: string
-  loginUrl: string
-  authUrl: string
+  /** 鉴权服务根地址，例如 http://10.20.8.15:8080；接口路径由鉴权方式推导 */
+  authBaseUrl: string
+  /** 鉴权方式 id，对应 AUTH_METHODS 中的一项 */
+  authMethod: AuthMethod
   nodePackages: string
   pluginTargets: string
   profile: string
@@ -44,8 +49,8 @@ export interface PackProgress {
 export const DEFAULT_CONFIG: PackConfig = {
   productVersion: '',
   dshVersion: '0.2.2-rc.5',
-  loginUrl: 'http://10.20.8.15:8080/login',
-  authUrl: 'http://10.20.8.15:8080/api/v1/auth/me',
+  authBaseUrl: 'http://10.20.8.15:8080',
+  authMethod: 'dshhub',
   nodePackages: '24.9.0',
   pluginTargets: 'dsh-mcp-connector',
   profile: 'pmx',

@@ -1,0 +1,272 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self'">
+  <title>登录 · DeepSeek Harness</title>
+  <style>
+:root{
+  /* 中性色（冷蓝倾向） */
+  --bg:oklch(96.5% 0.008 250);
+  --surface:oklch(100% 0 0);
+  --surface-2:oklch(98.2% 0.008 250);
+  --surface-3:oklch(95.5% 0.012 250);
+  --ink:oklch(25% 0.025 255);
+  --ink-2:oklch(44% 0.018 255);
+  --ink-3:oklch(53% 0.014 255);
+  --line:oklch(91% 0.010 250);
+  --line-strong:oklch(84% 0.014 250);
+  /* DeepSeek Harness 品牌：鲸鱼深藏青 */
+  --brand:oklch(32% 0.035 255);
+  --brand-hover:oklch(27% 0.035 255);
+  --brand-press:oklch(23% 0.030 255);
+  --brand-soft:oklch(96% 0.012 255);
+  --brand-ring:oklch(80% 0.040 255);
+  /* 语义色 */
+  --success:oklch(60% 0.125 155);
+  --success-bg:oklch(96% 0.030 155);
+  --warn:oklch(68% 0.125 72);
+  --warn-bg:oklch(96.5% 0.035 78);
+  --danger:oklch(56% 0.185 25);
+  --danger-bg:oklch(96.5% 0.028 25);
+  /* 圆角 / 阴影 / 字体 */
+  --radius-lg:14px;
+  --radius:10px;
+  --radius-sm:7px;
+  --shadow-1:0 1px 2px oklch(30% 0.02 255 / .05);
+  --shadow-2:0 6px 20px oklch(35% 0.03 255 / .10),0 1px 3px oklch(35% 0.03 255 / .06);
+  --shadow-3:0 18px 50px oklch(35% 0.04 255 / .18),0 2px 8px oklch(35% 0.04 255 / .10);
+  --font:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei","PingFang SC",system-ui,sans-serif;
+  --ease:cubic-bezier(.22,1,.36,1);
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+
+body{margin:0;background:var(--surface);color:var(--ink);font:13px/1.5 var(--font)}
+.card{padding:22px 30px 28px}
+
+/* 品牌：真实鲸鱼图标 + 产品名（无副标题） */
+.brand{display:flex;flex-direction:column;align-items:center;gap:9px;margin-bottom:26px}
+.brand-mark{
+  width:52px;height:52px;border-radius:14px;display:block;
+  background:var(--surface-2);box-shadow:var(--shadow-1);
+}
+.brand-name{font-size:16px;font-weight:680;letter-spacing:.01em;color:var(--ink)}
+
+/* 错误提示条 */
+.alert{
+  display:flex;align-items:flex-start;gap:9px;
+  margin:0 0 16px;padding:9px 11px;
+  background:var(--danger-bg);border:1px solid oklch(84% 0.06 25);
+  border-radius:var(--radius-sm);
+  color:var(--danger);font-size:12px;line-height:1.5;
+}
+.alert svg{flex:0 0 auto;margin-top:1px}
+
+/* 字段 */
+.field{margin-bottom:14px}
+.field label{display:block;margin-bottom:6px;font-size:12.5px;font-weight:600;color:var(--ink-2)}
+.input-wrap{position:relative;display:flex;align-items:center}
+.input-wrap>.lead{position:absolute;left:11px;display:flex;align-items:center;color:var(--ink-3);pointer-events:none}
+.input-wrap input{
+  width:100%;height:38px;padding:8px 11px 8px 36px;
+  font:13px/1.5 var(--font);color:var(--ink);background:var(--surface);
+  border:1px solid var(--line-strong);border-radius:var(--radius-sm);
+  outline:none;transition:border-color .15s var(--ease),box-shadow .15s var(--ease);
+}
+.input-wrap.with-toggle input{padding-right:38px}
+.input-wrap input::placeholder{color:var(--ink-3);opacity:.75}
+.input-wrap:focus-within input{border-color:var(--brand);box-shadow:0 0 0 3px var(--brand-ring)}
+.input-wrap.invalid input{border-color:var(--danger);box-shadow:0 0 0 3px oklch(82% 0.06 25)}
+.input-wrap.invalid>.lead{color:var(--danger)}
+.toggle{
+  position:absolute;right:6px;width:28px;height:28px;display:grid;place-items:center;
+  background:transparent;border:0;border-radius:6px;color:var(--ink-3);cursor:pointer;
+}
+.toggle:hover{background:var(--surface-3);color:var(--ink-2)}
+.toggle:focus-visible{outline:none;box-shadow:0 0 0 3px var(--brand-ring)}
+.err-msg{margin:5px 0 0;font-size:11.5px;color:var(--danger)}
+
+/* 登录选项：只有记住密码、自动登录；账号默认保存 */
+.checks{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:2px 0 18px}
+.check{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:var(--ink-2);cursor:pointer;user-select:none}
+.check input{width:15px;height:15px;margin:0;accent-color:var(--brand);cursor:pointer}
+.check input:focus-visible{outline:2px solid var(--brand);outline-offset:2px;border-radius:3px}
+.check.disabled{opacity:.5;cursor:not-allowed}
+
+/* 主按钮：DeepSeek Harness 深藏青实心 */
+.btn-primary{
+  width:100%;height:40px;display:inline-flex;align-items:center;justify-content:center;gap:8px;
+  font:13px/1 var(--font);font-weight:620;color:#fff;background:var(--brand);
+  border:0;border-radius:var(--radius-sm);
+  box-shadow:inset 0 1px 0 oklch(100% 0 0 / .12),var(--shadow-1);cursor:pointer;
+  transition:background .15s var(--ease),transform .12s var(--ease),box-shadow .15s var(--ease);
+}
+.btn-primary:hover{background:var(--brand-hover);box-shadow:inset 0 1px 0 oklch(100% 0 0 / .12),var(--shadow-2);transform:translateY(-1px)}
+.btn-primary:active{background:var(--brand-press);transform:translateY(0);box-shadow:var(--shadow-1)}
+.btn-primary:focus-visible{outline:none;box-shadow:0 0 0 3px var(--brand-ring)}
+.btn-primary:disabled{cursor:not-allowed;opacity:.72;transform:none}
+.btn-primary.running{opacity:1;background:var(--brand-hover);box-shadow:var(--shadow-1);transform:none}
+.spinner{width:14px;height:14px;border-radius:50%;border:2px solid oklch(100% 0 0 / .45);border-top-color:#fff;animation:spin .8s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+
+
+.err-msg:empty,.alert:not(.show){display:none}
+.alert{overflow-wrap:anywhere}
+.card:has(.alert.show),.card:has(.err-msg:not(:empty)){padding-block:12px}
+.card:has(.alert.show) .brand,.card:has(.err-msg:not(:empty)) .brand{margin-bottom:12px}
+.alert.ok{background:var(--success-bg);color:var(--success);border-color:var(--success)}
+  </style>
+</head>
+<body>
+    <div class="card">
+      <div id="formView">
+        <div class="brand">
+          <img class="brand-mark" src="icon.png" alt="DeepSeek Harness">
+          <div class="brand-name">DeepSeek Harness</div>
+        </div>
+
+        <div class="alert" id="banner" role="alert">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5"/><circle cx="12" cy="16.5" r="1" fill="currentColor" stroke="none"/>
+          </svg>
+          <span id="bannerText"></span>
+        </div>
+
+        <form id="form" novalidate>
+          <div class="field">
+            <label for="username">用户名</label>
+            <div class="input-wrap" id="userWrap">
+              <span class="lead" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="12" cy="8" r="3.2"/><path d="M5.5 19.5c.7-3.2 3.2-5 6.5-5s5.8 1.8 6.5 5"/>
+                </svg>
+              </span>
+              <input id="username" name="username" type="text" autocomplete="username" placeholder="请输入用户名" aria-describedby="userErr">
+            </div>
+            <p class="err-msg" id="userErr"></p>
+          </div>
+
+          <div class="field">
+            <label for="password">密码</label>
+            <div class="input-wrap with-toggle" id="pwdWrap">
+              <span class="lead" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="5" y="10.5" width="14" height="9.5" rx="2"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/>
+                </svg>
+              </span>
+              <input id="password" name="password" type="password" autocomplete="current-password" placeholder="请输入密码" aria-describedby="pwErr">
+              <button type="button" class="toggle" id="togglePw" aria-label="显示密码" aria-pressed="false">
+                <svg id="eyeIcon" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M2.5 12S6 6 12 6s9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z"/><circle cx="12" cy="12" r="2.6"/>
+                </svg>
+              </button>
+            </div>
+            <p class="err-msg" id="pwErr"></p>
+          </div>
+
+          <div class="checks" role="group" aria-label="登录选项">
+            <label class="check"><input type="checkbox" id="rememberPassword"> <span>记住密码</span></label>
+            <label class="check" id="autoLoginWrap"><input type="checkbox" id="autoLogin"> <span>自动登录</span></label>
+          </div>
+
+          <button type="submit" class="btn-primary" id="submit"><span id="submitText">登录</span></button>
+        </form>
+      </div>
+    </div>
+  <script>
+    var $ = function (id) { return document.getElementById(id) }
+    var form = $('form'), user = $('username'), pw = $('password')
+    var userErr = $('userErr'), pwErr = $('pwErr')
+    var rememberPassword = $('rememberPassword')
+    var autoLogin = $('autoLogin'), autoLoginWrap = $('autoLoginWrap')
+    var submitBtn = $('submit'), submitText = $('submitText')
+    var banner = $('banner'), bannerText = $('bannerText')
+    var busy = false
+
+    var ICON_EYE = '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/>'
+    var ICON_EYE_OFF = '<path d="m2 2 20 20M9.9 4.2A10.6 10.6 0 0 1 12 4c6.5 0 10 8 10 8a18 18 0 0 1-2.2 3.2M6.2 6.2C3.6 7.9 2 12 2 12s3.5 8 10 8c1.4 0 2.7-.3 3.8-.8"/>'
+
+    function hideBanner() { banner.className = 'alert' }
+    function showError(msg) { bannerText.textContent = msg; banner.className = 'alert error show' }
+
+    function clearFieldError(input, err) { input.parentElement.classList.remove('invalid'); err.textContent = '' }
+    function setFieldError(input, err, msg) { input.parentElement.classList.add('invalid'); err.textContent = msg }
+
+    function syncOptions() {
+      // 自动登录以记住密码为前提，未满足时直接置灰。
+      autoLogin.disabled = !rememberPassword.checked
+      if (!rememberPassword.checked) autoLogin.checked = false
+      if (autoLogin.disabled) autoLoginWrap.classList.add('disabled')
+      else autoLoginWrap.classList.remove('disabled')
+    }
+    rememberPassword.addEventListener('change', syncOptions)
+
+    $('togglePw').addEventListener('click', function () {
+      var show = pw.type === 'password'
+      pw.type = show ? 'text' : 'password'
+      $('eyeIcon').innerHTML = show ? ICON_EYE_OFF : ICON_EYE
+      $('togglePw').setAttribute('aria-label', show ? '隐藏密码' : '显示密码')
+      $('togglePw').setAttribute('aria-pressed', show ? 'true' : 'false')
+    })
+
+    user.addEventListener('input', function () { clearFieldError(user, userErr); hideBanner() })
+    pw.addEventListener('input', function () { clearFieldError(pw, pwErr); hideBanner() })
+
+    function setBusy(value, text) {
+      busy = value
+      submitBtn.disabled = value
+      if (value) {
+        submitText.textContent = text || '正在启动DeepSeek Harness'
+        if (!submitBtn.querySelector('.spinner')) {
+          var s = document.createElement('span'); s.className = 'spinner'; s.id = 'spin'
+          submitBtn.insertBefore(s, submitText)
+        }
+      } else {
+        submitText.textContent = text || '登录'
+        var sp = $('spin'); if (sp) sp.remove()
+      }
+    }
+
+    form.addEventListener('submit', async function (e) {
+      e.preventDefault()
+      if (busy) return
+      hideBanner()
+      var name = user.value.trim(), pass = pw.value
+      var bad = false
+      if (!name) { setFieldError(user, userErr, '请输入用户名'); bad = true }
+      if (!pass) { setFieldError(pw, pwErr, '请输入密码'); bad = true }
+      if (bad) return
+
+      setBusy(true)
+      try {
+        var result = await window.loginApi.submit({
+          username: name,
+          password: pass,
+          rememberPassword: rememberPassword.checked,
+          autoLogin: autoLogin.checked
+        })
+        if (!result?.ok) {
+          setBusy(false)
+          showError((result && result.message) || '登录失败，请重试')
+        }
+      } catch (err) {
+        setBusy(false)
+        showError('无法连接鉴权服务，请检查内网连接后重试')
+      }
+    })
+
+    syncOptions()
+    // 只在主进程成功解密后回填密码。
+    window.loginApi.bootstrap().then(function (saved) {
+      if (!saved) return
+      if (user.value || pw.value) return
+      user.value = saved.username || ''
+      pw.value = saved.password || ''
+      rememberPassword.checked = !!saved.rememberPassword
+      autoLogin.checked = !!saved.autoLogin
+      syncOptions()
+    }).catch(function () { /* 读取失败按全新登录处理 */ })
+  </script>
+</body>
+</html>

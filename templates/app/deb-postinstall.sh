@@ -1,0 +1,43 @@
+#!/bin/bash
+set -eu
+[[ $1 == configure ]] || exit 0
+dir='/opt/${sanitizedProductName}'
+exe="$dir/${executable}"
+update-alternatives --install '/usr/bin/${executable}' '${executable}' "$exe" 100
+chmod 4755 "$dir/chrome-sandbox"
+if command -v update-mime-database >/dev/null; then update-mime-database /usr/share/mime || true; fi
+if command -v update-desktop-database >/dev/null; then update-desktop-database || true; fi
+
+if [[ __HAS_PLUGINS__ == no ]]; then
+  echo '未配置挂载插件。'
+  exit 0
+fi
+# 优先使用发起安装的普通用户。图形安装器未保留用户时只接受唯一的桌面会话。
+user=${DSH_INSTALL_USER:-${SUDO_USER:-${PKEXEC_UID:-}}}
+if [[ -z $user ]] && command -v loginctl >/dev/null; then
+  mapfile -t users < <(loginctl list-sessions --no-legend 2>/dev/null | awk '$4 ~ /^seat/ {print $3}' | sort -u)
+  if [[ ${#users[@]} == 1 ]]; then user=${users[0]}; fi
+fi
+entry=$(getent passwd "$user" || true)
+IFS=: read -r name _ uid _ _ home _ <<< "$entry"
+if [[ -z $name || $uid == 0 || ! -d $home ]]; then
+  echo '无法确认插件所属用户。请运行 sudo env DSH_INSTALL_USER="$(id -un)" dpkg --configure dsh-offline-app 重试。' >&2
+  exit 1
+fi
+echo "正在为 $name 安装 DeepSeek Harness 插件…"
+cd "$dir"
+runuser -u "$name" -- env -i HOME="$home" USER="$name" LOGNAME="$name" LANG=C.UTF-8 \
+  PATH=/usr/local/bin:/usr/bin:/bin ELECTRON_RUN_AS_NODE=1 \
+  DSH_HOME="${DSH_HOME:-$home/.dsh}" XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$home/.config}" \
+  "$exe" -e '
+    const path = require("node:path")
+    const resources = path.resolve("resources")
+    const archive = path.join(resources, "app.asar")
+    const config = require(path.join(archive, "app-config.json"))
+    const data = path.join(process.env.XDG_CONFIG_HOME, "dsh-offline", config.profile)
+    const runtime = require(path.join(archive, "runtime.cjs"))(resources, data, console.log)
+    runtime.installPlugins().catch(error => {
+      console.error("插件挂载失败，请检查插件源后重新配置安装包。", error.message)
+      process.exitCode = 1
+    })
+  '

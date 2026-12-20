@@ -2,8 +2,8 @@ import { app, BrowserWindow, ipcMain, dialog } from 'electron'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { DEFAULT_CONFIG, type PackConfig, type PackProgress } from '../shared/types'
-import { NODE_MIN_VERSION, VERSION_RE, validProfile, atLeastVersion } from '../shared/constants'
+import { DEFAULT_CONFIG, type AuthMethod, type PackConfig, type PackProgress } from '../shared/types'
+import { AUTH_METHODS, NODE_MIN_VERSION, VERSION_RE, validAuthBaseUrl, validProfile, atLeastVersion } from '../shared/constants'
 import {
   checkDshVersion,
   checkNodeVersion,
@@ -53,10 +53,25 @@ function normalizeConfig(input: unknown, loading = false): PackConfig {
     const value = raw[key]
     if (key === 'packageType') {
       if (value === 'windows-exe' || value === 'fangde-deb') config[key] = value
+    } else if (key === 'authMethod') {
+      if (AUTH_METHODS.some((m) => m.id === value)) config.authMethod = value as AuthMethod
+      else if (!loading) throw new Error('请选择有效的鉴权方式')
     } else if (typeof value === 'string') {
-      config[key] = value.trim()
+      (config as unknown as Record<string, string>)[key] = value.trim()
     } else if (!loading && key !== 'pnpmVersion' && key !== 'pythonVersion') {
-      config[key] = ''
+      (config as unknown as Record<string, string>)[key] = ''
+    }
+  }
+  // 旧配置迁移：只有 loginUrl/authUrl 时，从鉴权接口推导鉴权根地址。
+  if (loading && !Object.hasOwn(raw, 'authBaseUrl')) {
+    for (const legacy of [raw.authUrl, raw.loginUrl]) {
+      if (typeof legacy !== 'string') continue
+      try {
+        const { origin } = new URL(legacy)
+        if (!validAuthBaseUrl(origin)) continue
+        config.authBaseUrl = origin
+        break
+      } catch { /* 继续尝试下一个旧地址 */ }
     }
   }
   return config
@@ -70,8 +85,8 @@ async function saveConfig(config: PackConfig) {
 function validate(config: PackConfig): string | null {
   if (!VERSION_RE.test(config.productVersion)) return '请填写有效的应用版本，例如 1.0.0'
   if (!config.dshVersion.trim()) return '请填写 dsh 版本'
-  if (!config.loginUrl.trim()) return '请填写内网登录页地址'
-  if (!config.authUrl.trim()) return '请填写内网鉴权接口地址'
+  if (!config.authBaseUrl.trim()) return '请填写内网鉴权地址'
+  if (!AUTH_METHODS.some((m) => m.id === config.authMethod)) return '请选择有效的鉴权方式'
   if (!validProfile(config.profile)) return '请填写有效的 profile 目录名'
   if (!config.nodePackages.trim()) return '请填写 Node.js 版本'
   if (!atLeastVersion(config.nodePackages, NODE_MIN_VERSION)) return `Node.js 版本需 ≥ ${NODE_MIN_VERSION}`
@@ -80,12 +95,7 @@ function validate(config: PackConfig): string | null {
     return config.packageType === 'windows-exe' ? '请在 Windows 上制作 Windows 安装包。' : '请在 Linux 上制作方德桌面安装包。'
   }
   if (!config.outputDir.trim()) return '请选择输出目录'
-  try {
-    new URL(config.loginUrl)
-    new URL(config.authUrl)
-  } catch {
-    return '登录页 / 鉴权接口地址不是合法的 URL'
-  }
+  if (!validAuthBaseUrl(config.authBaseUrl)) return '请填写有效的 HTTP(S) 鉴权地址'
   return null
 }
 

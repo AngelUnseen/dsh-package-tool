@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Tray, Menu, session } = require('electron')
+const { app, BrowserWindow, Tray, Menu, session, ipcMain, nativeTheme, safeStorage } = require('electron')
 const { spawn } = require('node:child_process')
 const netCore = require('node:net')
 const path = require('node:path')
@@ -10,21 +10,41 @@ const dataDir = path.join(app.getPath('appData'), 'dsh-offline', config.profile)
 fs.mkdirSync(dataDir, { recursive: true })
 app.setPath('userData', dataDir)
 if (process.platform === 'win32') app.setAppUserModelId('com.internal.dsh.offline')
-const resourcesDir = path.join(__dirname, 'dsh')
-const runtime = path.join(packagedResources, 'runtime')
-const primaryRuntime = path.join(runtime, 'primary-runtime')
-const dependencies = path.join(primaryRuntime, 'dependencies')
-const nodeDir = path.join(dependencies, 'node', 'bin')
-// 与 DSH CLI 共用数据根目录。Electron 的企业登录 Cookie 和日志仍归本应用管理。
-const home = require('node:os').homedir()
-const configuredHome = process.env.DSH_HOME?.trim() || '~/.dsh'
-const dshHome = path.resolve(configuredHome.replace(/^~(?=$|[\\/])/, () => home))
-const legacyHome = path.join(dataDir, 'dsh-home')
+const { dshHome, dshLauncher, childEnv, prepareProfile, installPlugins } =
+  require('./runtime.cjs')(packagedResources, dataDir, log)
 const host = config.webHost || '127.0.0.1'
 const port = Number(config.webPort || 3080)
 const webUrl = `http://${host}:${port}`
 
-const dshLauncher = path.join(runtime, 'cli', 'plugin-launcher.js')
+// 鉴权方式实现表：兼容当前账号密码 + CSRF 流程的方式，由打包工具注入 authPaths 即可，仅路径不同可复用此流程，协议不同需扩展执行器。
+const AUTH_METHODS = {
+  dshhub: {
+    me: '/api/v1/auth/me',
+    csrf: '/api/v1/auth/providers',
+    localLogin: '/api/v1/auth/local/login',
+    directLogin: '/api/v1/auth/direct/login',
+    methods: '/api/v1/auth/methods'
+  }
+}
+// 解析鉴权配置：优先用注入的 authBaseUrl/authMethod/authPaths；旧配置从 authUrl/loginUrl 回退。
+function resolveAuth() {
+  const spec = AUTH_METHODS[config.authMethod] || AUTH_METHODS.dshhub
+  const paths = { ...spec, ...(config.authPaths || {}) }
+  let baseUrl = config.authBaseUrl?.trim()
+  if (!baseUrl) {
+    for (const legacy of [config.authUrl, config.loginUrl]) {
+      try {
+        const url = new URL(legacy)
+        if (!['http:', 'https:'].includes(url.protocol)) continue
+        baseUrl = url.origin
+        break
+      } catch { /* 尝试下一个旧地址 */ }
+    }
+  }
+  return { baseUrl: String(baseUrl || '').replace(/\/+$/, ''), paths }
+}
+const authConfig = resolveAuth()
+
 let gate
 let workspace
 let tray
@@ -35,8 +55,11 @@ let warmup
 let authSession
 const statusFile = path.join(__dirname, 'index.html')
 const statusUrl = require('node:url').pathToFileURL(statusFile).href
+const loginFile = path.join(__dirname, 'login.html')
+const loginUrl = require('node:url').pathToFileURL(loginFile).href
+// 凭据文件放在本应用私有 userData 下，不与共享 DSH_HOME 混放。
+const credentialsFile = path.join(dataDir, 'credentials.json')
 let webChild = null
-let pluginChild = null
 let stopping = false
 let webError = ''
 let workspaceUrl = ''
@@ -53,56 +76,6 @@ async function showStatus(message, error = false, retry = false) {
   await gate.loadFile(statusFile, {
     query: { message, error: error ? '1' : '0', retry: retry ? '1' : '0' }
   })
-}
-
-function childEnv(extra = {}) {
-  const env = { ...process.env, ...extra }
-  env.DSH_HOME = dshHome
-  env.DSH_RESOURCES_DIR = resourcesDir
-  // 使用 Electron 的 Node 模式读取 app.asar 内的 ESM 和原生模块。
-  env.ELECTRON_RUN_AS_NODE = '1'
-  delete env.ELECTRON_NO_ASAR
-  env.NODE_OPTIONS = ''
-  env.NODE_PATH = ''
-  delete env.PYTHONHOME
-  delete env.PYTHONPATH
-  env.PYTHONNOUSERSITE = '1'
-  env.DSH_PRIMARY_RUNTIME = primaryRuntime
-  const pythonDir = path.join(dependencies, 'python', process.platform === 'win32' ? '' : 'bin')
-  env.PYTHON = path.join(pythonDir, process.platform === 'win32' ? 'python.exe' : 'python3')
-  env.PATH = [nodeDir, pythonDir, env.PATH || env.Path || ''].join(path.delimiter)
-  if (process.platform === 'win32') env.Path = env.PATH
-  return env
-}
-
-async function prepareProfile() {
-  fs.mkdirSync(dshHome, { recursive: true })
-  const profile = path.join(dshHome, 'profiles', config.profile)
-  log('DSH profile 目录：' + profile)
-  if (fs.existsSync(path.join(profile, 'package.json'))) return
-  const previous = path.join(legacyHome, 'profiles', config.profile)
-  if (!fs.existsSync(profile) && fs.existsSync(path.join(previous, 'package.json'))) {
-    // 只迁移缺失的 profile，不把两个数据根中的凭据或数据库逐文件混合。
-    const parent = path.dirname(profile)
-    await fs.promises.mkdir(parent, { recursive: true })
-    const staging = await fs.promises.mkdtemp(path.join(parent, '.offline-import-'))
-    try {
-      await fs.promises.cp(previous, staging, { recursive: true, verbatimSymlinks: true })
-      await fs.promises.rename(staging, profile)
-      log('已从旧版私有目录复制 profile，原目录保留：' + previous)
-      return
-    } catch (error) {
-      await fs.promises.rm(staging, { recursive: true, force: true })
-      throw error
-    }
-  }
-  if (config.profile === 'web') return
-  // --from-default-profile 会覆盖已有配置，仅用于首次创建。
-  if (fs.existsSync(profile) && fs.readdirSync(profile).length) throw new Error('配置目录不完整，请检查 ' + profile)
-  const { execFile } = require('node:child_process')
-  await require('node:util').promisify(execFile)(process.execPath, [
-    dshLauncher, '--profile', config.profile, '--from-default-profile', 'web', '--help'
-  ], { cwd: dshHome, env: childEnv(), windowsHide: true, timeout: 60000 })
 }
 
 function startWeb() {
@@ -146,14 +119,144 @@ async function waitForWeb() {
   throw new Error('DSH 本地服务未就绪，请检查端口 ' + port + ' 和启动日志')
 }
 
+function authUrl(path) {
+  const base = authConfig.baseUrl
+  const p = String(path || '').startsWith('/') ? path : '/' + path
+  return base + p
+}
+
 async function isLoggedIn() {
-  const response = await authSession.fetch(config.authUrl, {
+  const response = await authSession.fetch(authUrl(authConfig.paths.me), {
     credentials: 'include', redirect: 'manual', cache: 'no-store', signal: AbortSignal.timeout(8000)
   }).catch(() => { throw new Error('无法连接企业鉴权服务，请检查内网连接后重试。') })
   await response.body?.cancel()
   if (response.status === 200) return true
   if (response.status === 401) return false
   throw new Error('企业鉴权未通过（HTTP ' + response.status + '），请确认访问权限或联系管理员。')
+}
+
+async function readCsrfToken() {
+  const origin = new URL(authConfig.baseUrl).origin
+  const cookies = await authSession.cookies.get({ url: origin, name: 'XSRF-TOKEN' })
+  const value = cookies[0]?.value || ''
+  try { return decodeURIComponent(value) } catch { return value }
+}
+
+// 触发服务端下发 XSRF-TOKEN cookie（官方前端在无 cookie 时也先请求此接口）。
+async function probeAuth() {
+  const response = await authSession.fetch(authUrl(authConfig.paths.csrf), {
+    credentials: 'include', redirect: 'manual', cache: 'no-store', signal: AbortSignal.timeout(8000)
+  })
+  await response.body?.cancel()
+}
+
+async function pickDirectProvider() {
+  try {
+    const response = await authSession.fetch(authUrl(authConfig.paths.methods), {
+      credentials: 'include', redirect: 'manual', cache: 'no-store', signal: AbortSignal.timeout(8000)
+    })
+    const envelope = await response.json()
+    const list = Array.isArray(envelope?.data) ? envelope.data : []
+    const method = list.find((item) => item.methodType === 'DIRECT') || list.find((item) => item.provider)
+    return method?.provider || ''
+  } catch {
+    return ''
+  }
+}
+
+// 账号密码登录：优先本地账号，未启用时回退企业直连。cookie 由 authSession 承载。
+async function passwordLogin(username, password) {
+  await probeAuth()
+  const headers = { 'Content-Type': 'application/json' }
+  const csrf = await readCsrfToken()
+  if (csrf) headers['X-XSRF-TOKEN'] = csrf
+  const request = (path, body) => authSession.fetch(authUrl(path), {
+    method: 'POST', credentials: 'include', redirect: 'manual', cache: 'no-store',
+    headers, body: JSON.stringify(body), signal: AbortSignal.timeout(10000)
+  })
+
+  let response = await request(authConfig.paths.localLogin, { username, password })
+  let payload = await response.json().catch(() => null)
+  // 本地账号登录未启用（404/400）时，尝试企业直连登录。
+  if ((response.status === 404 || response.status === 400) && (!payload || payload.code !== 0)) {
+    const provider = await pickDirectProvider()
+    if (provider) {
+      response = await request(authConfig.paths.directLogin, { provider, username, password })
+      payload = await response.json().catch(() => null)
+    }
+  }
+
+  if (response.status === 200 && payload?.code === 0) {
+    if (!await isLoggedIn()) throw new Error('登录未生效，请重试')
+    return
+  }
+  const message = payload?.msg || (response.status === 401 ? '用户名或密码错误' : '登录失败（HTTP ' + response.status + '）')
+  throw new Error(message)
+}
+
+function loadCredentials() {
+  try {
+    if (!fs.existsSync(credentialsFile)) return null
+    const data = JSON.parse(fs.readFileSync(credentialsFile, 'utf-8'))
+    return {
+      username: typeof data.username === 'string' ? data.username : '',
+      encryptedPassword: typeof data.encryptedPassword === 'string' ? data.encryptedPassword : '',
+      rememberPassword: !!data.rememberPassword,
+      autoLogin: !!data.autoLogin
+    }
+  } catch {
+    return null
+  }
+}
+
+function saveCredentials(payload) {
+  try {
+    // 账号无条件保存；密码仅按「记住密码」勾选加密落盘。
+    const data = {
+      username: String(payload.username || ''),
+      encryptedPassword: '',
+      rememberPassword: !!payload.rememberPassword,
+      autoLogin: !!payload.autoLogin && !!payload.rememberPassword
+    }
+    // 密码仅在本机具备加密能力时落盘；否则退化为只记账号，绝不写明文。
+    if (data.rememberPassword && safeStorage.isEncryptionAvailable()) {
+      data.encryptedPassword = safeStorage.encryptString(String(payload.password || '')).toString('base64')
+    } else {
+      data.rememberPassword = false
+      data.autoLogin = false
+    }
+    fs.writeFileSync(credentialsFile, JSON.stringify(data, null, 2), 'utf-8')
+    try { fs.chmodSync(credentialsFile, 0o600) } catch { /* Windows 忽略 */ }
+  } catch (error) {
+    log('保存登录凭据失败：' + error.message)
+  }
+}
+
+function clearCredentials() {
+  try { fs.rmSync(credentialsFile, { force: true }) } catch { /* 清理失败不影响流程 */ }
+}
+
+function decryptPassword() {
+  const saved = loadCredentials()
+  if (!saved || !saved.encryptedPassword || !safeStorage.isEncryptionAvailable()) return null
+  try { return safeStorage.decryptString(Buffer.from(saved.encryptedPassword, 'base64')) } catch { return null }
+}
+
+async function tryAutoLogin() {
+  const saved = loadCredentials()
+  if (!saved || !saved.autoLogin || !saved.rememberPassword) return false
+  const password = decryptPassword()
+  if (!password || !saved.username) return false
+  try {
+    await passwordLogin(saved.username, password)
+    log('自动登录成功：' + saved.username)
+    return true
+  } catch (error) {
+    log('自动登录失败，改为手动登录')
+    // 凭据失效时仅移除密码和自动登录偏好，保留账号。
+    if (/401|密码|凭据|未授权|disabled/i.test(error.message)) saveCredentials({ username: saved.username })
+    return false
+  }
 }
 
 async function navigate(window, url, name) {
@@ -196,30 +299,37 @@ function fatal(message) {
   showStatus(message + '。请退出托盘应用后重新启动。', true).catch(log)
 }
 
+// 鉴权通过后的统一收尾：等待预热、放行工作台。
+async function finishAuth() {
+  if (stopping || webError || allowed) return
+  if (gate.webContents.getURL().startsWith(loginUrl)) await showStatus('正在启动DeepSeek Harness')
+  await warmup
+  if (stopping || webError) return
+  allowed = true
+  gate.hide()
+  if (!background) restore()
+}
+
 // 鉴权失败只更新登录窗口。所有重试共享同一个预热任务。
 async function authorize() {
   if (checking || stopping || webError || allowed) return
   checking = true
   try {
-    const status = showStatus('正在连接企业鉴权服务…')
+    const status = showStatus('正在启动DeepSeek Harness')
     if (!background) gate.show()
     const [, authorized] = await Promise.all([status, isLoggedIn()])
     if (stopping || webError) return
-    if (!authorized) {
-      await navigate(gate, config.loginUrl, '企业登录页')
-      while (!stopping && !webError) {
-        await delay(1500)
-        if (await isLoggedIn()) break
-      }
+    if (authorized) {
+      await finishAuth()
+      return
+    }
+    // 未登录：先尝试自动登录，失败则展示本地登录页（不再加载外部网页、不再轮询）。
+    if (await tryAutoLogin()) {
+      await finishAuth()
+      return
     }
     if (stopping || webError) return
-    await showStatus('鉴权已通过，正在准备本地工作台…')
-    await warmup
-    if (stopping || webError) return
-    allowed = true
-    gate.hide()
-    if (!background) restore()
-    if (!pluginChild) installPluginsIfNeeded().catch(error => log(error.message))
+    await gate.loadFile(loginFile)
   } catch (error) {
     if (!stopping && !webError) {
       log(error.message)
@@ -230,44 +340,47 @@ async function authorize() {
   }
 }
 
-function installPluginsIfNeeded() {
-  const targets = String(config.pluginTargets || '')
-    .split(/[\n,]/)
-    .map((item) => item.trim())
-    .filter(Boolean)
-  // 安装状态仅供离线启动器使用，不在共享根目录放置全局标记。
-  const key = require('node:crypto').createHash('sha256').update(JSON.stringify([dshHome, targets])).digest('hex')
-  const marker = path.join(dataDir, '.plugins-installed-' + key)
-  if (targets.length === 0 || fs.existsSync(marker)) return Promise.resolve()
-
-  const args = ['plugin', '--profile', config.profile, 'add', ...targets]
-  return new Promise((resolve, reject) => {
-    const child = pluginChild = spawn(process.execPath, [dshLauncher, ...args], {
-      cwd: dshHome,
-      env: childEnv(),
-      windowsHide: true
+// 渲染层登录页通过 IPC 提交；鉴权请求由主进程发出，成功后复用统一收尾。
+function setupLoginIpc() {
+  function handle(channel, handler) {
+    ipcMain.handle(channel, (event, payload) => {
+      if (event.sender !== gate.webContents || event.senderFrame !== gate.webContents.mainFrame ||
+          event.senderFrame.url !== loginUrl) throw new Error('仅允许本地登录页调用')
+      return handler(payload)
     })
-    let stderr = ''
-    child.stdout?.on('data', (chunk) => log(chunk))
-    child.stderr?.on('data', (chunk) => {
-      stderr += chunk.toString()
-      log(chunk)
-    })
-    child.on('error', reject)
-    child.on('close', (code) => {
-      pluginChild = null
-      if (code === 0) {
-        fs.writeFileSync(marker, new Date().toISOString(), 'utf-8')
-        resolve()
-      } else {
-        reject(new Error(`插件安装失败（退出码 ${code}）：${stderr.slice(-500)}`))
-      }
-    })
+  }
+  handle('login:bootstrap', () => {
+    const saved = loadCredentials()
+    const password = saved?.rememberPassword ? decryptPassword() || '' : ''
+    return {
+      username: saved?.username || '',
+      password,
+      rememberPassword: !!password,
+      autoLogin: !!password && saved.autoLogin
+    }
+  })
+  handle('login:submit', async (payload) => {
+    if (stopping) return { ok: false, message: '应用正在退出' }
+    const username = String(payload?.username || '').trim()
+    const password = String(payload?.password || '')
+    if (!username || !password) return { ok: false, message: '用户名或密码不能为空' }
+    try {
+      await passwordLogin(username, password)
+      saveCredentials({ ...payload, username })
+      finishAuth().catch(log)
+      return { ok: true }
+    } catch (error) {
+      log('手动登录失败')
+      return { ok: false, message: error.message }
+    }
+  })
+  handle('login:clear', () => {
+    clearCredentials()
+    return { ok: true }
   })
 }
 
 function killWeb() {
-  pluginChild?.kill()
   if (!webChild || !webChild.pid) return
   if (process.platform === 'win32') {
     const killer = spawn('taskkill', ['/pid', String(webChild.pid), '/T', '/F'], { windowsHide: true })
@@ -293,6 +406,46 @@ function restore() {
   if (!allowed && !checking && !webError) authorize().catch(log)
 }
 
+function attachWorkspaceCaption(win) {
+  const contents = win.webContents
+  const trusted = event => event.sender === contents && event.senderFrame === contents.mainFrame &&
+    new URL(contents.getURL()).origin === webUrl
+  const palette = (event, color, symbolColor) => {
+    if (!trusted(event) || ![color, symbolColor].every(c => typeof c === 'string' && /^#[0-9a-f]{6}$/i.test(c))) return
+    win.setTitleBarOverlay({ color, symbolColor })
+    win.setBackgroundColor(color)
+  }
+  const popup = async (event, name, x, y) => {
+    if (!trusted(event) || !['app', 'edit'].includes(name) || ![x, y].every(Number.isFinite)) return
+    const items = name === 'app' ? [
+      { label: '切换全屏', role: 'togglefullscreen' },
+      { label: '最小化', role: 'minimize' },
+      { type: 'separator' },
+      { label: '退出 DeepSeek Harness', click: () => app.quit() }
+    ] : [
+      { label: '撤销', role: 'undo' }, { label: '重做', role: 'redo' },
+      { type: 'separator' },
+      { label: '剪切', role: 'cut' }, { label: '复制', role: 'copy' },
+      { label: '粘贴', role: 'paste' }, { label: '全选', role: 'selectAll' }
+    ]
+    const menu = Menu.buildFromTemplate(items)
+    const scale = contents.getZoomFactor()
+    await new Promise(resolve => menu.popup({
+      window: win, x: Math.round(x * scale), y: Math.round(y * scale), callback: resolve
+    }))
+  }
+  ipcMain.on('caption:palette', palette)
+  ipcMain.handle('caption:menu', popup)
+  const sync = () => contents.send('caption:fullscreen', win.isFullScreen())
+  win.on('enter-full-screen', sync)
+  win.on('leave-full-screen', sync)
+  contents.on('did-finish-load', sync)
+  win.once('closed', () => {
+    ipcMain.removeListener('caption:palette', palette)
+    ipcMain.removeHandler('caption:menu')
+  })
+}
+
 function createWindows() {
   const options = {
     show: false,
@@ -301,13 +454,28 @@ function createWindows() {
   }
   authSession = session.fromPartition('persist:enterprise')
   gate = new BrowserWindow({
-    ...options, width: 960, height: 680,
-    webPreferences: { session: authSession, sandbox: true, contextIsolation: true, nodeIntegration: false }
+    ...options, width: 400, height: 508, resizable: false, maximizable: false, fullscreenable: false,
+    webPreferences: {
+      session: authSession, sandbox: true, contextIsolation: true, nodeIntegration: false,
+      preload: path.join(__dirname, 'login-preload.js')
+    }
   })
+  const customCaption = ['win32', 'linux'].includes(process.platform)
+  const dark = nativeTheme.shouldUseDarkColors
+  const color = dark ? '#1b1b1c' : '#f9fafb'
   workspace = new BrowserWindow({
-    ...options, width: 1200, height: 800, skipTaskbar: true,
-    webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false }
+    ...options, width: 1280, height: 820, minWidth: 520, minHeight: 600, skipTaskbar: true,
+    ...(customCaption && {
+      backgroundColor: color,
+      titleBarStyle: 'hidden',
+      titleBarOverlay: { height: 40, color, symbolColor: dark ? '#f9fafb' : '#0f1115' }
+    }),
+    webPreferences: {
+      sandbox: true, contextIsolation: true, nodeIntegration: false,
+      ...(customCaption && { preload: path.join(__dirname, 'workspace-preload.js') })
+    }
   })
+  if (customCaption) attachWorkspaceCaption(workspace)
   // 企业页面与本地工作台分开存储 Cookie，登录窗口不允许导航至工作台。
   const isLocalService = url => {
     const target = new URL(url)
@@ -317,10 +485,16 @@ function createWindows() {
     callback({ cancel: isLocalService(details.url) })
   })
   gate.webContents.on('will-navigate', (event, url) => {
+    // 本地登录页与状态页属于本应用自有页面，放行其 file:// 导航。
+    const isOwnPage = url === loginUrl || url.startsWith(loginUrl + '?')
+      || url === statusUrl || url.startsWith(statusUrl + '?')
     if (url === statusUrl + '?retry=now' && gate.webContents.getURL().startsWith(statusUrl + '?')) {
       event.preventDefault()
       authorize().catch(log)
-    } else if (!/^https?:/.test(url) || isLocalService(url)) event.preventDefault()
+    } else if (!isOwnPage) {
+      // 登录门既不允许跳到本地工作台，也不允许在门里打开任意外链。
+      event.preventDefault()
+    }
   })
   workspace.webContents.on('will-navigate', (event, url) => {
     if (new URL(url).origin !== webUrl) event.preventDefault()
@@ -358,7 +532,20 @@ function setupTray() {
 
 // 同一配置可能由多个安装目录共用，卸载请求仅交给本目录的实例。
 const uninstallRequest = process.argv.includes('--quit-for-uninstall')
-if (!app.requestSingleInstanceLock({ uninstallRequest, executable: process.execPath }) || uninstallRequest) {
+if (process.platform === 'win32' && process.argv.includes('--install-plugins')) {
+  // 安装器同步等待退出码。此模式不创建窗口、托盘或 Web 服务。
+  if (!app.requestSingleInstanceLock()) {
+    app.exit(2)
+  } else {
+    app.whenReady()
+      .then(installPlugins)
+      .then(() => app.exit(0))
+      .catch(error => {
+        log('安装阶段挂载插件失败：' + error.message)
+        app.exit(1)
+      })
+  }
+} else if (!app.requestSingleInstanceLock({ uninstallRequest, executable: process.execPath }) || uninstallRequest) {
   app.quit()
 } else {
   app.on('second-instance', (_event, _argv, _cwd, data) => {
@@ -374,6 +561,7 @@ if (!app.requestSingleInstanceLock({ uninstallRequest, executable: process.execP
   app.whenReady().then(() => {
     createWindows()
     setupTray()
+    setupLoginIpc()
     warmup = prewarm().catch(error => fatal(error.message))
     authorize().catch(log)
   }).catch(error => {

@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ClipboardEvent, KeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react'
-import { DEFAULT_CONFIG, INSTALLER_SUFFIX, installerPreview, type PackConfig, type PackProgress, type PackageType } from '../../shared/types'
+import { DEFAULT_CONFIG, INSTALLER_SUFFIX, installerPreview, type AuthMethod, type PackConfig, type PackProgress, type PackageType } from '../../shared/types'
 import { Changelog } from './Changelog'
-import { NODE_MIN_VERSION, VERSION_RE, validProfile, atLeastVersion } from '../../shared/constants'
+import { AUTH_METHODS, NODE_MIN_VERSION, VERSION_RE, validAuthBaseUrl, validProfile, atLeastVersion } from '../../shared/constants'
 
 /* ------------------------------------------------------------------ */
 /* 常量                                                                 */
 /* ------------------------------------------------------------------ */
 
-type StringConfigKey = Exclude<keyof PackConfig, 'packageType'>
+type StringConfigKey = Exclude<keyof PackConfig, 'packageType' | 'authMethod'>
 type StageState = '' | 'active' | 'done' | 'fail'
 type LogLevel = 'info' | 'ok' | 'warn' | 'err'
 type StatusKind = 'idle' | 'building' | 'done'
@@ -55,8 +55,7 @@ const REQUIRED_FIELDS: StringConfigKey[] = [
   'dshVersion',
   'productVersion',
   'profile',
-  'loginUrl',
-  'authUrl',
+  'authBaseUrl',
   'nodePackages',
   'outputDir',
   'pnpmVersion',
@@ -67,8 +66,7 @@ const FIELD_ERRORS: Partial<Record<StringConfigKey, string>> = {
   dshVersion: '请填写 dsh 版本',
   productVersion: '请填写有效的应用版本，例如 1.0.0',
   profile: '请填写有效的 profile 目录名',
-  loginUrl: '请填写有效的 http(s) 地址',
-  authUrl: '请填写有效的 http(s) 地址',
+  authBaseUrl: '请填写有效的 http(s) 地址',
   nodePackages: `请填写 Node.js 版本（≥${NODE_MIN_VERSION}）`,
   outputDir: '请选择输出目录',
   pnpmVersion: '请填写有效的 pnpm 版本',
@@ -82,8 +80,6 @@ const LEVEL_LABEL: Record<LogLevel, string> = {
   err: '错误'
 }
 
-const URL_RE = /^https?:\/\/\S+$/i
-
 const TYPE_CARDS: Array<{ value: PackageType; title: string; sub: string; icon: ReactNode }> = [
   { value: 'windows-exe', title: 'Windows 安装包', sub: INSTALLER_SUFFIX['windows-exe'], icon: <IconMonitor /> },
   { value: 'fangde-deb', title: '方德 安装包', sub: INSTALLER_SUFFIX['fangde-deb'], icon: <IconShield /> }
@@ -96,9 +92,8 @@ const TYPE_CARDS: Array<{ value: PackageType; title: string; sub: string; icon: 
 function isValidField(key: StringConfigKey, value: string): boolean {
   const v = value.trim()
   switch (key) {
-    case 'loginUrl':
-    case 'authUrl':
-      return URL_RE.test(v)
+    case 'authBaseUrl':
+      return validAuthBaseUrl(v)
     case 'dshVersion':
     case 'productVersion':
     case 'pnpmVersion':
@@ -175,7 +170,7 @@ function TextField({
   control
 }: TextFieldProps) {
   return (
-    <div className={`field${state === 'ok' ? ' ok' : ''}${state === 'error' ? ' error' : ''}`} data-field={name}>
+    <div className={`field${state === 'error' ? ' error' : ''}`} data-field={name}>
       <label>{label}{required && <span className="req">*</span>}</label>
       {control ?? (
         <div className="input-wrap">
@@ -187,10 +182,86 @@ function TextField({
             onChange={(e) => onChange(e.target.value)}
             onBlur={onBlur}
           />
-          {required && <span className="verified"><IconCheck /></span>}
         </div>
       )}
       {state === 'error' && <span className="err-msg">{errorMessage}</span>}
+    </div>
+  )
+}
+
+function IconChevron() {
+  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M6 9l6 6 6-6" /></svg>
+}
+
+function SelectField({ label, value, options, onChange }: {
+  label: string
+  value: string
+  options: Array<{ value: string; label: string }>
+  onChange: (value: string) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const rootRef = useRef<HTMLDivElement>(null)
+  const selected = options.find((opt) => opt.value === value)
+
+  useEffect(() => {
+    if (!open) return
+    const onDocMouseDown = (event: MouseEvent) => {
+      if (!rootRef.current?.contains(event.target as Node)) setOpen(false)
+    }
+    const onDocKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape') setOpen(false)
+    }
+    document.addEventListener('mousedown', onDocMouseDown)
+    document.addEventListener('keydown', onDocKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', onDocMouseDown)
+      document.removeEventListener('keydown', onDocKeyDown)
+    }
+  }, [open])
+
+  return (
+    <div className={selected ? "field" : "field error"} data-field="authMethod" ref={rootRef}>
+      <label>{label}<span className="req">*</span></label>
+      <div className="select-custom">
+        <button
+          type="button"
+          className="select-trigger"
+          aria-label={label}
+          aria-invalid={!selected}
+          aria-haspopup="listbox"
+          aria-expanded={open}
+          onClick={() => setOpen((prev) => !prev)}
+          onKeyDown={(event) => {
+            if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+              event.preventDefault()
+              setOpen(true)
+            }
+          }}
+        >
+          <span className="select-value">{selected?.label ?? ''}</span>
+          <span className="select-arrow"><IconChevron /></span>
+        </button>
+        {open && (
+          <div className="select-menu" role="listbox">
+            {options.map((opt) => (
+              <button
+                type="button"
+                key={opt.value}
+                role="option"
+                aria-selected={opt.value === value}
+                className={`select-option${opt.value === value ? ' selected' : ''}`}
+                onClick={() => {
+                  onChange(opt.value)
+                  setOpen(false)
+                }}
+              >
+                <span>{opt.label}</span>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+      {!selected && <span className="err-msg">请选择有效的鉴权方式</span>}
     </div>
   )
 }
@@ -303,6 +374,11 @@ export default function App() {
   const startPack = async () => {
     if (packing) return
     setChecks(Object.fromEntries(REQUIRED_FIELDS.map(key => [key, 'checked'])))
+    if (!AUTH_METHODS.some(method => method.id === config.authMethod)) {
+      triggerShake()
+      showToast('请选择有效的鉴权方式')
+      return
+    }
     if (invalidFields.length) {
       triggerShake()
       showToast(FIELD_ERRORS[invalidFields[0]] || '请先完善必填项')
@@ -445,8 +521,13 @@ export default function App() {
               {/* 鉴权配置 */}
               <section className="section">
                 <div className="field-grid">
-                  {textField('loginUrl', '登录页', 'http://10.0.0.5:8080/login')}
-                  {textField('authUrl', '鉴权接口', 'http://10.0.0.5:8080/api/auth/me')}
+                  {textField('authBaseUrl', '鉴权地址', 'http://10.0.0.5:8080')}
+                  <SelectField
+                    label="鉴权方式"
+                    value={config.authMethod}
+                    options={AUTH_METHODS.map((m) => ({ value: m.id, label: m.label }))}
+                    onChange={(value) => update('authMethod', value as AuthMethod)}
+                  />
                 </div>
               </section>
 

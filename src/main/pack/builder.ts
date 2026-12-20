@@ -37,7 +37,7 @@ export async function buildInstaller(
         defaultArch: 'x64',
         directories: { output: workOutput },
         files: [
-          'main.js', 'index.html', 'app-config.json',
+          'main.js', 'runtime.cjs', 'index.html', 'login.html', 'login-preload.js', 'workspace-preload.js', 'icon.png', 'app-config.json',
           {
             from: 'resources/node_modules',
             to: 'dsh/node_modules',
@@ -75,6 +75,11 @@ export async function buildInstaller(
         },
         win: isWindows ? { target: ['nsis'], icon, signAndEditExecutable: signing } : undefined,
         linux: isWindows ? undefined : { target: ['deb'] },
+        deb: isWindows ? undefined : {
+          maintainer: 'AngelUnseen <AngelUnseen@users.noreply.github.com>',
+          afterInstall: join(stagingDir, 'deb-postinstall.sh'),
+          fpm: ['--before-install', join(stagingDir, 'deb-preinstall.sh')]
+        },
         nsis: {
           script: join(stagingDir, 'offline.nsi'),
           installerLanguages: ['zh_CN'],

@@ -1,6 +1,10 @@
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
 Name "${PRODUCT_NAME}"
+BrandingText "${PRODUCT_NAME} ${VERSION}"
+ManifestDPIAware true
+!define MUI_FONT "Microsoft YaHei UI"
+!define MUI_FONTSIZE 9
 RequestExecutionLevel user
 ShowInstDetails show
 ShowUninstDetails show
@@ -33,30 +37,28 @@ FunctionEnd
 
 ; 浏览时选择父目录，编辑框总是显示最终安装路径。静默安装 /D 保留精确路径。
 Function ChooseFolder
-  !insertmacro MUI_HEADER_TEXT "选择安装位置" "选择父文件夹后，将自动补全 DeepSeek Harness 目录。"
+  !insertmacro MUI_HEADER_TEXT "安装选项" "选择 ${PRODUCT_NAME} 的安装位置和快捷方式。"
   nsDialogs::Create 1018
   Pop $0
   StrCmp $0 error 0 +2
   Abort
-  ${NSD_CreateLabel} 0 10u 100% 22u "安装程序已包含离线运行所需的文件。请选择空目录，已有安装将保留。"
+  ${NSD_CreateGroupBox} 0 4u 100% 62u "安装位置"
   Pop $0
-  ${NSD_CreateLabel} 0 44u 100% 12u "实际安装路径"
-  Pop $0
-  ${NSD_CreateDirRequest} 0 59u 77% 14u "$INSTDIR"
+  ${NSD_CreateDirRequest} 3% 20u 74% 15u "$INSTDIR"
   Pop $destination
-  ${NSD_CreateBrowseButton} 79% 58u 21% 16u "浏览…"
+  ${NSD_CreateBrowseButton} 79% 19u 18% 17u "浏览…"
   Pop $browse
   ${NSD_OnClick} $browse BrowseParent
-  ${NSD_CreateLabel} 0 90u 100% 24u "也可以直接编辑上面的路径，安装器不会再次追加文件夹名称。"
+  ${NSD_CreateLabel} 3% 41u 94% 20u "请选择空文件夹，或输入新文件夹的完整路径。"
   Pop $0
-  ${NSD_CreateCheckbox} 0 116u 48% 12u "创建桌面快捷方式"
+  ${NSD_CreateGroupBox} 0 74u 100% 58u "快捷方式"
+  Pop $0
+  ${NSD_CreateCheckbox} 3% 89u 94% 14u "创建桌面快捷方式"
   Pop $desktopBox
   ${NSD_Check} $desktopBox
-  ${NSD_CreateCheckbox} 50% 116u 50% 12u "创建开始菜单快捷方式"
+  ${NSD_CreateCheckbox} 3% 107u 94% 14u "在开始菜单中创建快捷方式"
   Pop $menuBox
   ${NSD_Check} $menuBox
-  ${NSD_CreateLabel} 0 133u 100% 16u "快捷方式名为 DeepSeek Harness，已有同名快捷方式将保留。"
-  Pop $0
   nsDialogs::Show
 FunctionEnd
 
@@ -64,7 +66,7 @@ Function BrowseParent
   Pop $0
   ${NSD_GetText} $destination $1
   ${GetParent} "$1" $2
-  nsDialogs::SelectFolderDialog "选择安装位置" "$2"
+  nsDialogs::SelectFolderDialog "选择父文件夹，将自动补全 ${PRODUCT_NAME} 目录。" "$2"
   Pop $1
   StrCmp $1 error done
   StrCmp $1 "" done
@@ -121,7 +123,75 @@ FunctionEnd
   SetRegView 64
 !macroend
 
+Function CheckRunning
+  retry:
+    nsProcess::_FindProcess "${EXE}"
+    Pop $0
+    StrCmp $0 603 done
+    StrCmp $0 0 running
+    MessageBox MB_ICONSTOP|MB_RETRYCANCEL "无法检查 ${PRODUCT_NAME} 的运行状态（错误码 $0）。" /SD IDCANCEL IDRETRY retry
+    Goto cancel
+  running:
+    MessageBox MB_ICONEXCLAMATION|MB_RETRYCANCEL "${PRODUCT_NAME} 正在运行。请保存工作，从系统托盘退出程序，然后点击「重试」。" /SD IDCANCEL IDRETRY retry
+  cancel:
+    SetErrorLevel 2
+    Abort
+  done:
+FunctionEnd
+
+Function InstallPlugins
+  SetDetailsPrint none
+  File /oname=$PLUGINSDIR\plugins.txt "${PROJECT_DIR}\plugin-targets.txt"
+  SetDetailsPrint both
+  ClearErrors
+  FileOpen $0 "$PLUGINSDIR\plugins.txt" r
+  IfErrors failed
+  StrCpy $2 0
+  loop:
+    ClearErrors
+    FileReadUTF16LE $0 $1
+    IfErrors done
+  trim:
+    StrCpy $3 $1 1 -1
+    StrCmp $3 "$\r" strip
+    StrCmp $3 "$\n" strip printTarget
+  strip:
+    StrCpy $1 $1 -1
+    Goto trim
+  printTarget:
+    StrCmp $1 "" loop
+    DetailPrint "待挂载插件：$1"
+    IntOp $2 $2 + 1
+    Goto loop
+  done:
+    FileClose $0
+    ClearErrors
+    StrCmp $2 0 empty
+  retryPlugins:
+    DetailPrint "正在安装并挂载 $2 个插件…"
+    ClearErrors
+    ExecWait '"$INSTDIR\${EXE}" --install-plugins' $0
+    IfErrors pluginFailed
+    StrCmp $0 0 installed
+  pluginFailed:
+    DetailPrint "插件挂载失败，请检查插件源和启动日志。"
+    MessageBox MB_ICONSTOP|MB_RETRYCANCEL "插件挂载失败。请确认程序已退出并检查插件源，点击「重试」重新挂载。取消后可通过系统设置卸载已安装的应用。" /SD IDCANCEL IDRETRY retryPlugins
+    SetErrorLevel 3
+    Abort
+  installed:
+    DetailPrint "插件挂载完成（$2 个）。"
+    Return
+  empty:
+    DetailPrint "未配置挂载插件。"
+    Return
+  failed:
+    DetailPrint "无法读取挂载插件列表。"
+    SetErrorLevel 3
+    Abort
+FunctionEnd
+
 Section "Install"
+  Call CheckRunning
   IfSilent 0 +2
   Call CheckDestination
   InitPluginsDir
@@ -151,6 +221,7 @@ Section "Install"
   WriteRegStr HKCU "${KEY}" "UninstallString" '$\"$INSTDIR\${UNEXE}$\"'
   WriteRegDWORD HKCU "${KEY}" "NoModify" 1
   WriteRegDWORD HKCU "${KEY}" "NoRepair" 1
+  Call InstallPlugins
   StrCmp $desktopChoice 1 0 menu
   IfFileExists "$DESKTOP\${PRODUCT_NAME}.lnk" menu
   ClearErrors

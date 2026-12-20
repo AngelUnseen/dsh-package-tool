@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+set -euo pipefail
+[[ $# == 2 && $EUID != 0 && $(dpkg --print-architecture) == amd64 ]]
+cat /etc/os-release
+case "$1" in
+  fangde) grep -Eiq 'nfschina|fangde|方德|^ID="?nfs"?$' /etc/os-release ;;
+  ubuntu) grep -Eq '^ID=ubuntu$' /etc/os-release ;;
+  *) exit 2 ;;
+esac
+deb=$(realpath "$2")
+sha256sum "$deb"
+dpkg-deb -f "$deb" Package Version Architecture Depends
+pkg=$(dpkg-deb -f "$deb" Package)
+[[ $pkg == dsh-offline-app && $(dpkg-deb -f "$deb" Architecture) == amd64 ]]
+if dpkg-query -W "$pkg" &>/dev/null; then
+  echo "Use a clean test machine" >&2
+  exit 1
+fi
+sudo -v
+work=$(mktemp -d)
+export DSH_HOME="$work/dsh" XDG_CONFIG_HOME="$work/config"
+cleanup() {
+  if [[ -n ${pid:-} ]]; then kill "$pid" 2>/dev/null || true; fi
+  if dpkg-query -W "$pkg" &>/dev/null; then sudo dpkg --purge "$pkg"; fi
+  rm -rf -- "$work"
+}
+trap cleanup EXIT
+if [[ $1 == fangde ]]; then
+  sudo --preserve-env=DSH_HOME,XDG_CONFIG_HOME dpkg -i "$deb"
+else
+  sudo --preserve-env=DSH_HOME,XDG_CONFIG_HOME apt-get install -y "$deb"
+fi
+[[ $(dpkg-query -W -f='${Status}' "$pkg") == 'install ok installed' ]]
+exe=$(dpkg -L "$pkg" | grep -E '^/opt/[^/]+/dsh-offline-app$')
+[[ -x $exe ]]
+runtime="$(dirname "$exe")/resources/runtime/primary-runtime"
+deps="$runtime/dependencies"
+node="$deps/node/bin/node"
+"$node" -e '
+  const m = require(process.argv[1])
+  const assert = require("node:assert/strict")
+  assert.equal(m.platform, "linux")
+  assert.equal(m.arch, "x64")
+  assert.equal(process.version, "v"+m.node)
+  assert.equal(process.argv[2], m.pnpm)
+  assert.equal(process.argv[3], "Python "+m.python)
+' "$runtime/runtime.json" "$("$deps/node/bin/pnpm" --version)" "$("$deps/python/bin/python3" --version)"
+if [[ $1 == ubuntu || -d out/dshhub/server ]]; then
+  node scripts/test-login.cjs "$exe"
+  sudo dpkg --purge "$pkg"
+  [[ ! -e $exe ]]
+  echo 'DEB login and uninstall passed'
+  exit 0
+fi
+echo 'Fangde offline smoke only: no dshhub login test'
+"$exe" &
+pid=$!
+for i in {1..120}; do
+  kill -0 "$pid"
+  if grep -qs '本地工作台预热完成' "$XDG_CONFIG_HOME"/dsh-offline/*/startup.log; then
+    timeout 15 "$exe" --quit-for-uninstall
+    timeout 20 tail --pid="$pid" -f /dev/null
+    wait "$pid"
+    pid=
+    sudo dpkg --purge "$pkg"
+    [[ ! -e $exe ]]
+    echo 'DEB smoke test passed'
+    exit 0
+  fi
+  sleep 1
+done
+echo 'Workspace startup timed out' >&2
+exit 1

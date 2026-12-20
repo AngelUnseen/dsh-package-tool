@@ -1,0 +1,61 @@
+name: DSH installer checks
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  installer:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.33.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: node --test tests/cleanup.test.cjs
+      - run: pnpm build
+      - run: pnpm exec tsc --target es2022 --module commonjs --esModuleInterop --skipLibCheck --outDir out/ci --rootDir src src/main/pack/assemble.ts src/main/pack/builder.ts
+      - run: node scripts/build-installer.cjs
+      - name: Checkout stable dshhub
+        uses: actions/checkout@v4
+        with:
+          repository: AngelUnseen/dshhub
+          ref: internal/develop
+          path: out/dshhub
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Build dshhub backend
+        working-directory: out/dshhub/server
+        shell: bash
+        run: |
+          git rev-parse HEAD
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            mvn -B -ntp -pl dshhub-app -am clean package -DskipTests
+          else
+            bash ./mvnw -B -ntp -pl dshhub-app -am clean package -DskipTests
+          fi
+      - name: Install Electron test driver
+        run: npm install --prefix out/e2e --registry=https://registry.npmjs.org --ignore-scripts --no-audit --no-fund playwright-core@1.56.1
+      - if: runner.os == 'Windows'
+        run: |
+          ./scripts/install-redis.ps1
+          ./scripts/test-windows.ps1
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth libgtk-3-0t64 libasound2t64 libgbm1 libnss3 postgresql-16 redis-server
+          dbus-run-session -- xvfb-run -a bash scripts/test-deb.sh ubuntu out/installers/*.deb
