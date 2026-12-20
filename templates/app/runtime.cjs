@@ -37,12 +37,39 @@ module.exports = function createRuntime(packagedResources, dataDir, log) {
     return env
   }
 
+  // pnpm 11 的 hoisted 布局复制后仍记录旧的绝对路径。只修正从本应用迁移的默认位置。
+  async function repairMigratedStore(profile, previous) {
+    const modules = path.join(profile, 'node_modules')
+    const manifest = path.join(modules, '.modules.yaml')
+    if (!fs.existsSync(manifest)) return
+    const raw = await fs.promises.readFile(manifest, 'utf8')
+    let state
+    try {
+      state = JSON.parse(raw)
+    } catch {
+      return // 旧版 pnpm 使用 YAML
+    }
+    if (state?.nodeLinker !== 'hoisted' || typeof state.virtualStoreDir !== 'string' ||
+        !path.isAbsolute(state.virtualStoreDir) ||
+        path.relative(path.join(previous, 'node_modules', '.pnpm'), state.virtualStoreDir) ||
+        !path.relative(previous, profile)) return
+    state.virtualStoreDir = path.join(modules, '.pnpm')
+    const temp = manifest + '.' + process.pid + '.tmp'
+    await fs.promises.writeFile(temp, JSON.stringify(state, null, 2) + '\n', { flag: 'wx' })
+    try {
+      await fs.promises.rename(temp, manifest)
+    } finally {
+      await fs.promises.rm(temp, { force: true })
+    }
+    log('已修复迁移后的 pnpm 虚拟存储路径：' + state.virtualStoreDir)
+  }
+
   async function prepareProfile() {
     fs.mkdirSync(dshHome, { recursive: true })
     const profile = path.join(dshHome, 'profiles', config.profile)
     log('DSH profile 目录：' + profile)
-    if (fs.existsSync(path.join(profile, 'package.json'))) return
     const previous = path.join(legacyHome, 'profiles', config.profile)
+    if (fs.existsSync(path.join(profile, 'package.json'))) return repairMigratedStore(profile, previous)
     if (!fs.existsSync(profile) && fs.existsSync(path.join(previous, 'package.json'))) {
       // 只迁移缺失的 profile，不把两个数据根中的凭据或数据库逐文件混合。
       const parent = path.dirname(profile)
@@ -51,6 +78,7 @@ module.exports = function createRuntime(packagedResources, dataDir, log) {
       try {
         await fs.promises.cp(previous, staging, { recursive: true, verbatimSymlinks: true })
         await fs.promises.rename(staging, profile)
+        await repairMigratedStore(profile, previous)
         log('已从旧版私有目录复制 profile，原目录保留：' + previous)
         return
       } catch (error) {

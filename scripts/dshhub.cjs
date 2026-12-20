@@ -38,7 +38,15 @@ async function withHub(test) {
     fs.writeFileSync(pw, dbPassword, { mode: 0o600 })
     execFileSync(join(pg, 'initdb'), ['-D', db, '-U', 'dshhub', '-E', 'UTF8', '--locale=C', '-A', 'scram-sha-256', '--pwfile', pw])
     fs.unlinkSync(pw)
-    execFileSync(join(pg, 'pg_ctl'), ['-D', db, '-l', join(dir, 'postgres.log'), '-o', '-h 127.0.0.1 -p 15432', '-w', 'start'])
+    // CI clients use TCP only. The runner may not own Ubuntu's default socket directory.
+    if (!win) fs.appendFileSync(join(db, 'postgresql.conf'), "\nunix_socket_directories = ''\n")
+    const log = join(dir, 'postgres.log')
+    try {
+      execFileSync(join(pg, 'pg_ctl'), ['-D', db, '-l', log, '-o', '-h 127.0.0.1 -p 15432', '-w', 'start'])
+    } catch (error) {
+      if (fs.existsSync(log)) console.error(fs.readFileSync(log, 'utf8'))
+      throw error
+    }
     pgStarted = true
     execFileSync(join(pg, 'createdb'), ['-h','127.0.0.1','-p','15432','-U','dshhub','dshhub'],
       { env: { ...process.env, PGPASSWORD: dbPassword } })

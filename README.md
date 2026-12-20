@@ -33,8 +33,10 @@ pnpm install       # 安装依赖（含 Electron 二进制）
 pnpm dev           # 启动开发环境（GUI 热更新）
 pnpm typecheck     # 类型检查
 pnpm build         # 构建主进程/预加载/渲染进程到 out/
-pnpm dist          # 构建并打出打包工具自身的安装包
+pnpm dist          # 构建打包工具自身的 Windows x64 免安装版
 ```
+
+只需复制 `release/dsh-package-tool-<版本>-portable-x64.exe`，双击即可运行。启动时会解压到临时目录，无需安装 Node.js 或 Electron。制作离线安装包时仍需联网下载物料。
 
 > 调试提示 1：若启动时报 `Cannot read properties of undefined (reading 'whenReady')`，通常是环境里设置了 `ELECTRON_RUN_AS_NODE=1`。启动前先清除该变量（Windows PowerShell：`$env:ELECTRON_RUN_AS_NODE=$null`；Git Bash：`unset ELECTRON_RUN_AS_NODE`）。
 >

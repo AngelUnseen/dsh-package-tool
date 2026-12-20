@@ -6,6 +6,7 @@ import { join, dirname } from 'node:path'
 import { createHash } from 'node:crypto'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
+import { adaptShortcuts } from './shortcuts'
 import {
   DSH_PACKAGE,
   DSH_REGISTRY,
@@ -131,6 +132,7 @@ export async function installDsh(staging: string, log: LogFn) {
   await run(join(bin, win ? 'node.exe' : 'node'), [npm, 'install', '--registry=' + DSH_REGISTRY, '--ignore-scripts',
     '--no-audit', '--no-fund', '--no-package-lock', '--loglevel=error'], dir, log)
   if (!existsSync(join(dir, 'node_modules', DSH_PACKAGE, 'lib', 'bin.js'))) throw new Error('DSH CLI 缺失')
+  await adaptShortcuts(dir, log)
 }
 
 function pnpmUrl(version: string) {

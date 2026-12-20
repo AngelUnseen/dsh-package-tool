@@ -1,6 +1,6 @@
 {
   "name": "dsh-package-tool",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "GUI tool that builds offline dsh desktop installers for the intranet",
   "main": "./out/main/index.js",
@@ -9,7 +9,7 @@
     "build": "electron-vite build",
     "preview": "electron-vite preview",
     "typecheck": "tsc -b --noEmit",
-    "dist": "electron-vite build && electron-builder"
+    "dist": "electron-vite build && node scripts/prepare-portable.cjs && electron-builder --win --x64"
   },
   "pnpm": {
     "onlyBuiltDependencies": [
@@ -38,16 +38,37 @@
     "asar": false,
     "productName": "dsh-package-tool",
     "directories": {
-      "output": "release"
+      "output": "release",
+      "app": "out/portable"
     },
     "files": [
-      "out/**/*",
-      "templates/**/*",
-      "node_modules/**/*",
       "package.json"
     ],
     "win": {
-      "target": "nsis"
-    }
+      "target": "portable",
+      "signAndEditExecutable": false
+    },
+    "portable": {
+      "artifactName": "dsh-package-tool-${version}-portable-${arch}.exe"
+    },
+    "extraResources": [
+      {
+        "from": "out",
+        "to": "app/out",
+        "filter": [
+          "main/**/*",
+          "preload/**/*",
+          "renderer/**/*"
+        ]
+      },
+      {
+        "from": "templates",
+        "to": "app/templates"
+      },
+      {
+        "from": "out/portable/node_modules",
+        "to": "app/node_modules"
+      }
+    ]
   }
 }
