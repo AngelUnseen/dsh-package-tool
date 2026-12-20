@@ -8,7 +8,7 @@ import type { LogFn } from './materials'
 /** 把生成应用的模板复制到 staging，并注入配置与产物元信息 */
 export async function assembleApp(stagingDir: string, config: PackConfig, log?: LogFn): Promise<void> {
   const templateDir = join(app.getAppPath(), 'templates', 'app')
-  log?.(`组装应用模板：${templateDir}`)
+  log?.('正在配置登录页面和插件…')
   await cp(templateDir, stagingDir, { recursive: true })
 
   const packageJsonPath = join(stagingDir, 'package.json')

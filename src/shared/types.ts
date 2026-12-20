@@ -15,6 +15,11 @@ export interface PackConfig {
   pythonVersion: string
 }
 
+export function installerName(config: PackConfig): string {
+  const suffix = config.packageType === 'windows-exe' ? 'win-x64.exe' : 'linux-x64.deb'
+  return `dsh-${config.productVersion.trim()}-${config.profile.trim()}-${suffix}`
+}
+
 export interface PackProgress {
   phase: string
   percent: number

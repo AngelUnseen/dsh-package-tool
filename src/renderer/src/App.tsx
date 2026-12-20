@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ClipboardEvent, KeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react'
-import { DEFAULT_CONFIG, type PackConfig, type PackProgress, type PackageType } from '../../shared/types'
+import { DEFAULT_CONFIG, installerName, type PackConfig, type PackProgress, type PackageType } from '../../shared/types'
+import { Changelog } from './Changelog'
 import { NODE_MIN_VERSION, VERSION_RE, validProfile, atLeastVersion } from '../../shared/constants'
 
 /* ------------------------------------------------------------------ */
@@ -25,6 +26,7 @@ interface TextFieldProps {
   required?: boolean
   value: string
   onChange: (value: string) => void
+  onBlur: () => void
   placeholder?: string
   mono?: boolean
   readOnly?: boolean
@@ -63,7 +65,7 @@ const REQUIRED_FIELDS: StringConfigKey[] = [
 
 const FIELD_ERRORS: Partial<Record<StringConfigKey, string>> = {
   dshVersion: '请填写 dsh 版本',
-  productVersion: '请填写有效的产物版本，例如 1.0.0',
+  productVersion: '请填写有效的应用版本，例如 1.0.0',
   profile: '请填写有效的 profile 目录名',
   loginUrl: '请填写有效的 http(s) 地址',
   authUrl: '请填写有效的 http(s) 地址',
@@ -74,10 +76,10 @@ const FIELD_ERRORS: Partial<Record<StringConfigKey, string>> = {
 }
 
 const LEVEL_LABEL: Record<LogLevel, string> = {
-  info: 'INFO',
-  ok: 'OK',
-  warn: 'WARN',
-  err: 'ERROR'
+  info: '进度',
+  ok: '完成',
+  warn: '提醒',
+  err: '错误'
 }
 
 const URL_RE = /^https?:\/\/\S+$/i
@@ -111,11 +113,6 @@ function isValidField(key: StringConfigKey, value: string): boolean {
     default:
       return true
   }
-}
-
-function fieldState(key: StringConfigKey, config: PackConfig): 'ok' | 'error' | 'idle' {
-  if (!REQUIRED_FIELDS.includes(key)) return 'idle'
-  return isValidField(key, config[key]) ? 'ok' : 'error'
 }
 
 function splitTags(raw: string): string[] {
@@ -169,6 +166,7 @@ function TextField({
   required,
   value,
   onChange,
+  onBlur,
   placeholder,
   mono,
   readOnly,
@@ -187,11 +185,12 @@ function TextField({
             placeholder={placeholder}
             readOnly={readOnly}
             onChange={(e) => onChange(e.target.value)}
+            onBlur={onBlur}
           />
           {required && <span className="verified"><IconCheck /></span>}
         </div>
       )}
-      <span className="err-msg">{errorMessage}</span>
+      {state === 'error' && <span className="err-msg">{errorMessage}</span>}
     </div>
   )
 }
@@ -202,13 +201,14 @@ function TextField({
 
 export default function App() {
   const [config, setConfig] = useState<PackConfig>(DEFAULT_CONFIG)
+  const [checks, setChecks] = useState<Partial<Record<StringConfigKey, 'editing' | 'checked'>>>({})
   const [sizes, setSizes] = useState<Record<number, string>>({})
   const [logs, setLogs] = useState<LogItem[]>([])
   const [packing, setPacking] = useState(false)
   const [status, setStatus] = useState<StatusKind>('idle')
   const [stageStates, setStageStates] = useState<StageState[]>(STAGES.map(() => ''))
   const [completed, setCompleted] = useState(false)
-  const [toast, setToast] = useState('')
+  const [toast, setToast] = useState({ text: '', success: false })
   const [shake, setShake] = useState(false)
   const [pluginTags, setPluginTags] = useState<string[]>(() => splitTags(DEFAULT_CONFIG.pluginTargets))
   const [pluginDraft, setPluginDraft] = useState('')
@@ -228,10 +228,10 @@ export default function App() {
     setLogs((prev) => [...prev, item])
   }, [])
 
-  const showToast = useCallback((text: string) => {
-    setToast(text)
+  const showToast = useCallback((text: string, success = false) => {
+    setToast({ text, success })
     window.clearTimeout(toastTimer.current)
-    toastTimer.current = window.setTimeout(() => setToast(''), 2400)
+    toastTimer.current = window.setTimeout(() => setToast({ text: '', success: false }), 3000)
   }, [])
 
   /** 真实 onProgress：日志来自后端推送，阶段按稳定 phase 标识直映点亮 */
@@ -286,21 +286,14 @@ export default function App() {
 
   const chooseDir = async () => {
     const dir = await window.packApi.chooseOutputDir()
-    if (dir) update('outputDir', dir)
+    if (dir) {
+      update('outputDir', dir)
+      setChecks(prev => ({ ...prev, outputDir: 'checked' }))
+    }
   }
 
-  const pendingCount = useMemo(
-    () => REQUIRED_FIELDS.filter((key) => !isValidField(key, config[key])).length,
-    [config]
-  )
-  const allReady = pendingCount === 0
-
-  const artifactName = useMemo(() => {
-    const version = config.dshVersion.trim() || 'x.y.z'
-    const profile = config.profile.trim() || 'profile'
-    const ext = config.packageType === 'windows-exe' ? 'win-x64.exe' : 'linux-x64.deb'
-    return `dsh-${version}-${profile}-v${config.productVersion.trim() || 'x.y.z'}-${ext}`
-  }, [config.dshVersion, config.profile, config.packageType, config.productVersion])
+  const invalidFields = REQUIRED_FIELDS.filter(key => !isValidField(key, config[key]))
+  const pendingCount = invalidFields.filter(key => checks[key] === 'checked').length
 
   const triggerShake = () => {
     setShake(false)
@@ -310,9 +303,10 @@ export default function App() {
 
   const startPack = async () => {
     if (packing) return
-    if (!allReady) {
+    setChecks(Object.fromEntries(REQUIRED_FIELDS.map(key => [key, 'checked'])))
+    if (invalidFields.length) {
       triggerShake()
-      showToast('请先完善标记为「待完善」的必填项')
+      showToast(FIELD_ERRORS[invalidFields[0]] || '请先完善必填项')
       return
     }
 
@@ -323,8 +317,7 @@ export default function App() {
     setLogs([])
     stageCursorRef.current = -1
     setStageStates(STAGES.map(() => ''))
-    appendLog('info', '初始化构建任务…')
-    appendLog('info', `目标平台：${config.packageType === 'windows-exe' ? 'Windows exe (x64)' : '方德 linux-x64.deb'}`)
+    appendLog('info', `开始打包应用 ${config.productVersion.trim()}（${config.packageType === 'windows-exe' ? 'Windows' : '方德桌面'}）`)
 
     try {
       const result = await window.packApi.startPack(config)
@@ -337,11 +330,10 @@ export default function App() {
         setStageStates(STAGES.map(() => 'done'))
         setStatus('done')
         setCompleted(true)
-        appendLog('ok', '安装包已生成至输出目录')
-        showToast('打包完成，安装包已生成')
+        showToast('打包完成，安装包已生成', true)
       }
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err)
+    } catch {
+      const message = '无法获取打包结果，请重新打开工具后重试。'
       setStageStates((prev) => prev.map((s, i) => (i === stageCursorRef.current ? 'fail' : s)))
       setStatus('idle')
       appendLog('err', message)
@@ -387,15 +379,21 @@ export default function App() {
       required
       mono={key !== 'profile'}
       value={config[key]}
-      onChange={(value) => update(key, value)}
+      onChange={value => {
+        update(key, value)
+        setChecks(prev => ({ ...prev, [key]: 'editing' }))
+      }}
+      onBlur={() => {
+        if (checks[key] === 'editing') setChecks(prev => ({ ...prev, [key]: 'checked' }))
+      }}
       placeholder={placeholder}
-      state={fieldState(key, config)}
+      state={checks[key] !== 'checked' ? 'idle' : invalidFields.includes(key) ? 'error' : 'ok'}
       errorMessage={FIELD_ERRORS[key]}
       {...extra}
     />
   )
 
-  const statusLabel = status === 'building' ? '构建中' : status === 'done' ? '已完成' : '待机'
+  const statusLabel = status === 'building' ? '打包中' : status === 'done' ? '已完成' : '待机'
 
   return (
     <>
@@ -404,6 +402,7 @@ export default function App() {
         <div className="header">
           <div className="brand-mark"><IconBox /></div>
           <div><h1>dsh 内网应用打包工具</h1></div>
+          <Changelog />
         </div>
 
         {/* 主体：左表单 + 右控制台 */}
@@ -439,7 +438,7 @@ export default function App() {
                 </div>
                 <div className="field-grid runtimes" style={{ marginTop: 16 }}>
                   {textField('dshVersion', 'dsh 版本', '例如 0.2.2-rc.5')}
-                  {textField('productVersion', '产物版本', '例如 1.0.0')}
+                  {textField('productVersion', '应用版本', '例如 1.0.0')}
                   {textField('profile', 'profile 环境名', '例如 web')}
                 </div>
               </section>
@@ -515,11 +514,11 @@ export default function App() {
             {/* 底部操作栏 */}
             <div className="form-actions">
               <span className="gate-hint">
-                {allReady ? (
-                  <><IconBox />产物预览 <b className="ap-name">{artifactName}</b></>
-                ) : (
+                {!invalidFields.length ? (
+                  <><IconBox />安装包预览 <b className="ap-name">{installerName(config)}</b></>
+                ) : pendingCount > 0 ? (
                   <><IconInfo />还有 <b>{pendingCount}</b> 项必填待完善</>
-                )}
+                ) : null}
               </span>
               <span className="spacer" />
               <button
@@ -561,7 +560,7 @@ export default function App() {
               <div className="cblock-title">运行日志</div>
               <div className="log-wrap" ref={logRef}>
                 {logs.length === 0 ? (
-                  <div className="log-empty">// 尚无任务日志，点击「开始打包」运行</div>
+                  <div className="log-empty">点击「开始打包」后，这里会显示打包进度。</div>
                 ) : (
                   logs.map((line) => (
                     <div className={`log-line ${line.level}`} key={line.id}>
@@ -577,9 +576,9 @@ export default function App() {
         </div>
       </div>
 
-      <div className={`toast${toast ? ' show' : ''}`}>
-        <IconCheck />
-        <span>{toast}</span>
+      <div role="status" className={`toast${toast.text ? ' show' : ''}${toast.success ? ' success' : ''}`}>
+        {toast.success ? <IconCheck /> : <IconInfo />}
+        <span>{toast.text}</span>
       </div>
     </>
   )

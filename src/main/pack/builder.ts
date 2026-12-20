@@ -4,7 +4,7 @@ import { createReadStream, createWriteStream } from 'node:fs'
 import { pipeline } from 'node:stream/promises'
 import { mkdir, rename, rm, readFile, writeFile, readdir } from 'node:fs/promises'
 import { join, relative } from 'node:path'
-import type { PackConfig } from '../../shared/types'
+import { installerName, type PackConfig } from '../../shared/types'
 import type { LogFn } from './materials'
 
 /** 调用 electron-builder 产出安装包，并按约定重命名产物 */
@@ -21,7 +21,7 @@ export async function buildInstaller(
   process.env.ELECTRON_MIRROR = 'https://npmmirror.com/mirrors/electron/'
   process.env.ELECTRON_BUILDER_BINARIES_MIRROR ??= 'https://npmmirror.com/mirrors/electron-builder-binaries/'
 
-  log?.(isWindows ? '正在生成 Windows NSIS 安装包…' : '正在生成方德 linux-x64.deb 安装包…')
+  log?.(isWindows ? '正在生成 Windows 安装包…' : '正在生成方德桌面安装包…')
   const workOutput = join(stagingDir, `dsh-builder-out-${randomUUID()}`)
   // 无签名证书时避免解压 winCodeSign 所需的符号链接权限。
   const signing = Boolean(process.env.WIN_CSC_LINK || process.env.CSC_LINK)
@@ -58,7 +58,7 @@ export async function buildInstaller(
             if (!signing) await applyIcon(join(appOutDir, 'DeepSeek Harness.exe'), icon, config.productVersion)
             await writeManifest(appOutDir, stagingDir)
           }
-          log?.('已内置 DSH 和独立运行时')
+          log?.('正在压缩应用文件…')
         },
         win: isWindows ? { target: ['nsis'], icon, signAndEditExecutable: signing } : undefined,
         linux: isWindows ? undefined : { target: ['deb'] },
@@ -76,10 +76,10 @@ export async function buildInstaller(
       }
     })
 
-    const suffix = isWindows ? 'win-x64.exe' : 'linux-x64.deb'
     const installer = results.find((file) => file.endsWith(isWindows ? '.exe' : '.deb'))
     if (!installer) throw new Error('electron-builder 未返回安装包')
-    const target = join(config.outputDir, `dsh-${config.dshVersion}-${config.profile}-v${config.productVersion}-${suffix}`)
+    const target = join(config.outputDir, installerName(config))
+    log?.('正在保存安装包…')
     const temp = target + '.' + randomUUID() + '.tmp'
     try {
       await pipeline(createReadStream(installer), createWriteStream(temp, { flags: 'wx' }))
@@ -87,11 +87,10 @@ export async function buildInstaller(
     } finally {
       await rm(temp, { force: true })
     }
-    log?.(`产出：${target}`)
     return [target]
   } finally {
     await rm(workOutput, { recursive: true, force: true, maxRetries: 3 }).catch((error) => {
-      log?.(`清理临时输出失败：${error.message}`)
+      console.error(error)
     })
   }
 }

@@ -1,6 +1,6 @@
 {
   "name": "dsh-package-tool",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "description": "GUI tool that builds offline dsh desktop installers for the intranet",
   "main": "./out/main/index.js",

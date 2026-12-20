@@ -68,7 +68,7 @@ async function saveConfig(config: PackConfig) {
 }
 
 function validate(config: PackConfig): string | null {
-  if (!VERSION_RE.test(config.productVersion)) return '请填写有效的产物版本'
+  if (!VERSION_RE.test(config.productVersion)) return '请填写有效的应用版本，例如 1.0.0'
   if (!config.dshVersion.trim()) return '请填写 dsh 版本'
   if (!config.loginUrl.trim()) return '请填写内网登录页地址'
   if (!config.authUrl.trim()) return '请填写内网鉴权接口地址'
@@ -76,7 +76,9 @@ function validate(config: PackConfig): string | null {
   if (!config.nodePackages.trim()) return '请填写 Node.js 版本'
   if (!atLeastVersion(config.nodePackages, NODE_MIN_VERSION)) return `Node.js 版本需 ≥ ${NODE_MIN_VERSION}`
   if (![config.dshVersion, config.nodePackages, config.pnpmVersion, config.pythonVersion].every(v => VERSION_RE.test(v))) return '请填写有效的版本号'
-  if ((config.packageType === 'windows-exe' ? 'win32' : 'linux') !== process.platform) return '请在目标系统上构建对应平台的离线运行时'
+  if ((config.packageType === 'windows-exe' ? 'win32' : 'linux') !== process.platform) {
+    return config.packageType === 'windows-exe' ? '请在 Windows 上制作 Windows 安装包。' : '请在 Linux 上制作方德桌面安装包。'
+  }
   if (!config.outputDir.trim()) return '请选择输出目录'
   try {
     new URL(config.loginUrl)
@@ -87,14 +89,27 @@ function validate(config: PackConfig): string | null {
   return null
 }
 
-/** P2：真实取料 + 组装 + electron-builder。推送稳定 phase 标识，前端按标识点亮 时间线。 */
-async function runPack(config: PackConfig): Promise<void> {
+function failureMessage(error: unknown, step: string): string {
+  const detail = error instanceof Error ? error.message : String(error)
+  diagnostic(step + '：' + detail)
+  if (/ENOSPC|no space left/i.test(detail)) return '磁盘空间不足，请清理空间后重试。'
+  if (/EACCES|EPERM|EBUSY|access is denied/i.test(detail)) return '无法写入文件，请关闭占用文件的程序，并检查目录权限。'
+  if (/fetch failed|ETIMEDOUT|ECONN|ENOTFOUND|EAI_AGAIN/i.test(detail)) return '无法连接下载服务，请检查网络后重试。'
+  if (/HTTP 404/.test(detail)) return step + '失败，未找到对应版本，请核对版本号。'
+  return step + '失败，请重试。若问题仍然存在，请查看诊断日志 pack.log。'
+}
+
+async function runPack(config: PackConfig) {
   const stagingDir = await mkdtemp(join(tmpdir(), 'dsh-pack-'))
   const progress = (received: number, total?: number) =>
     emit({ phase, percent, level: 'info', message: '', download: { received, total } })
   let phase = 'check-dsh'
   let percent = 0
-  const log = (message: string) => emit({ phase, percent, message, level: 'info' })
+  let step = '准备打包'
+  const log = (message: string) => {
+    step = message.replace(/^正在|…$/g, '')
+    emit({ phase, percent, message, level: 'info' })
+  }
 
   try {
     phase = 'check-dsh'
@@ -119,27 +134,27 @@ async function runPack(config: PackConfig): Promise<void> {
 
     phase = 'download-dsh'
     percent = 35
-    log('下载 DSH 主包…')
+    log('下载 DSH…')
     await fetchDsh(config.dshVersion, stagingDir, progress)
 
     phase = 'download-node'
     percent = 55
-    log('下载 Node.js 运行时…')
+    log('下载 Node.js…')
     const nodeArchive = await fetchNodeRuntime(config.nodePackages, process.platform, stagingDir, progress)
 
     phase = 'download-pnpm'
     percent = 65
-    log('下载 pnpm ' + config.pnpmVersion)
+    log('下载 pnpm…')
     await fetchPnpm(config.pnpmVersion, stagingDir, progress)
 
     phase = 'download-python'
     percent = 75
-    log('下载 Python ' + config.pythonVersion)
+    log('下载 Python…')
     const pythonArchive = await fetchPython(config.pythonVersion, pythonBuild, stagingDir, progress)
 
     phase = 'extract-runtime'
     percent = 80
-    log('下载完成，解压 Node.js 运行时…')
+    log('解压 Node.js…')
     await extractNode(stagingDir, nodeArchive)
     log('解压 pnpm…')
     await extractPnpm(stagingDir)
@@ -149,23 +164,24 @@ async function runPack(config: PackConfig): Promise<void> {
 
     phase = 'build-installer'
     percent = 85
-    log('正在安装 DSH 依赖…')
-    await installDsh(stagingDir, log)
-    log('DSH 依赖安装完成')
-    log('组装鉴权门、预热时序与插件挂载入口…')
+    log('正在安装 DSH 所需的组件…')
+    await installDsh(stagingDir, diagnostic)
     await assembleApp(stagingDir, config, log)
-    const outputs = await runBuilder(stagingDir, config, log)
+    const outputs = await runBuilder(stagingDir, config, log, diagnostic)
 
     percent = 100
     emit({
       phase: 'build-installer',
       percent,
-      message: `打包完成：${outputs.join('、')}`,
+      message: `安装包已保存到 ${outputs.join('、')}`,
       level: 'success'
     })
+  } catch (error) {
+    return { ok: false, error: failureMessage(error, step) }
   } finally {
-    await rm(stagingDir, { recursive: true, force: true })
+    await rm(stagingDir, { recursive: true, force: true }).catch(error => diagnostic(String(error)))
   }
+  return { ok: true }
 }
 
 function registerIpc() {
@@ -198,12 +214,9 @@ function registerIpc() {
       const problem = validate(config)
       if (problem) return { ok: false, error: problem }
       await saveConfig(config)
-      await runPack(config)
-      return { ok: true }
+      return await runPack(config)
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      emit({ phase: '失败', percent: 0, message, level: 'error' })
-      return { ok: false, error: message }
+      return { ok: false, error: failureMessage(error, '准备打包') }
     } finally {
       packing = false
     }
