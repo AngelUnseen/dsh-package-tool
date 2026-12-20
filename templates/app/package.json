@@ -4,44 +4,5 @@
   "version": "__VERSION__",
   "description": "Internal offline DSH desktop application with startup auth gate",
   "main": "main.js",
-  "type": "commonjs",
-  "build": {
-    "appId": "com.internal.dsh.offline",
-    "productName": "__PRODUCT_NAME__",
-    "directories": {
-      "output": "installer-output"
-    },
-    "files": [
-      "main.js",
-      "plugin-launcher.js",
-      "index.html"
-    ],
-    "extraResources": [
-      {
-        "from": "resources.zip",
-        "to": "resources.zip"
-      },
-      {
-        "from": "app-config.json",
-        "to": "app-config.json"
-      }
-    ],
-    "electronVersion": "30.5.1",
-    "defaultArch": "x64",
-    "win": {
-      "target": [
-        "nsis"
-      ]
-    },
-    "linux": {
-      "target": [
-        "deb"
-      ]
-    },
-    "nsis": {
-      "oneClick": false,
-      "allowToChangeInstallationDirectory": true,
-      "createDesktopShortcut": true
-    }
-  }
+  "type": "commonjs"
 }

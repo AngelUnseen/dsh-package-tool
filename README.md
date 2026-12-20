@@ -64,17 +64,18 @@ templates/app/   生成的应用模板：鉴权门 + dsh web 预热 + 插件挂�
 | profile | `dsh --profile` 使用的环境名 |
 | 包类型 | Windows exe（x64）/ 方德 linux-x64.deb（electron-builder `linux` + `target: deb` + `arch: x64`） |
 
-### P2 实现说明与已知阻塞
+### P2 实现说明
 
 - 取料：npmmirror 下载 Node 24.9.0（zip / tar.xz，用系统 `tar.exe` 解压）+ `npm install` DSH 0.2.2-rc.5 与 pnpm 12.30.1，并补跑 pnpm `install.js` 生成原生二进制（保证员工机离线装插件）。
 - 物料以单个压缩包随安装包分发，生成的应用首次启动时解压到应用私有目录；避免安装器逐文件复制大量 EXE。
 - 生成应用模板在 `templates/app/`：先显示加载页 → 解压 → 显示企业登录页 → 并行预热本机 `dsh web`（`127.0.0.1:3080`）→ 登录通过直接导航；`DSH_HOME` 隔离、退出级联终止子进程、插件安装通过 `runCli({ packageManager })` 注入随包运行时。
-- **阻塞**：本机 Windows 实时防护会在 electron-builder 复制大二进制（node.exe / pnpm 原生 exe / 物料压缩包）时持续锁定文件，反复 `EBUSY`；重试、换临时输出目录、合并为单压缩包均未绕过。换一台未启用实时扫描的构建机或加杀毒排除目录后再跑完整打包；取料与组装两段已单独验证通过。
+- 生成应用的构建配置统一放在 `src/main/pack/builder.ts`。electron-builder 24.13.3 通过 `extraResources` 复制小文件 `app-config.json`。大物料在 `afterPack` 中硬链接到 `resources/`，跨卷等不支持硬链接的情况使用流式写入。这样可以避开本机反复报 EBUSY 的 `copyfile` 路径。构建期间不要修改物料。
+- 只导出目标安装包，忽略 `.blockmap`。先写输出目录下的临时文件，再重命名。未设置 `WIN_CSC_LINK` 或 `CSC_LINK` 时跳过 Windows 主程序签名和资源编辑，避免 winCodeSign 解压符号链接需要额外权限。此时主程序保留 Electron 默认图标和版本资源。
 
 ## 实施阶段
 
 - [x] P1 GUI 骨架：表单 + 配置落盘 + 主进程占位进度
-- [ ] P2 取料与组装：取料/组装/打包流水线代码已落地，端到端冒烟验证中（本机 electron-builder 复制大文件时反复 EBUSY，见下）
+- [ ] P2 取料与组装：Windows x64 已复用真实物料生成 NSIS 安装包并核对内嵌压缩包，GUI 全流程待验收
 - [ ] P3 守卫层：鉴权门 + dsh web 预热 + 级联清理（写入生成的应用模板）
 - [ ] P4 插件挂载：安装后从内网私服 `dsh plugin add`
 - [ ] P5 方德真机验证
