@@ -20,7 +20,8 @@
   "dependencies": {
     "electron-builder": "^24.13.3",
     "react": "^18.3.1",
-    "react-dom": "^18.3.1"
+    "react-dom": "^18.3.1",
+    "resedit": "2.0.3"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",

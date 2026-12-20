@@ -2,9 +2,8 @@ import { build } from 'electron-builder'
 import { randomUUID } from 'node:crypto'
 import { createReadStream, createWriteStream } from 'node:fs'
 import { pipeline } from 'node:stream/promises'
-import { link, mkdir, rename, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { mkdir, rename, rm, readFile, writeFile, readdir } from 'node:fs/promises'
+import { join, relative } from 'node:path'
 import type { PackConfig } from '../../shared/types'
 import type { LogFn } from './materials'
 
@@ -15,7 +14,7 @@ export async function buildInstaller(
   log?: LogFn
 ): Promise<string[]> {
   const isWindows = config.packageType === 'windows-exe'
-  const archiveName = isWindows ? 'resources.zip' : 'resources.tar.gz'
+  const icon = join(stagingDir, 'icon.ico')
   await mkdir(config.outputDir, { recursive: true })
 
   // electron-builder 自身下载 Electron 二进制时也要走国内镜像
@@ -23,7 +22,7 @@ export async function buildInstaller(
   process.env.ELECTRON_BUILDER_BINARIES_MIRROR ??= 'https://npmmirror.com/mirrors/electron-builder-binaries/'
 
   log?.(isWindows ? '正在生成 Windows NSIS 安装包…' : '正在生成方德 linux-x64.deb 安装包…')
-  const workOutput = join(tmpdir(), `dsh-builder-out-${randomUUID()}`)
+  const workOutput = join(stagingDir, `dsh-builder-out-${randomUUID()}`)
   // 无签名证书时避免解压 winCodeSign 所需的符号链接权限。
   const signing = Boolean(process.env.WIN_CSC_LINK || process.env.CSC_LINK)
   try {
@@ -32,30 +31,43 @@ export async function buildInstaller(
       x64: true,
       config: {
         appId: 'com.internal.dsh.offline',
-        productName: `dsh-${config.dshVersion}-${config.profile}`,
+        productName: 'DeepSeek Harness',
         electronVersion: '30.5.1',
         defaultArch: 'x64',
         directories: { output: workOutput },
-        files: ['main.js', 'index.html'],
+        files: ['main.js', 'index.html', 'app-config.json'],
         npmRebuild: false,
-        extraResources: ['app-config.json', 'plugin-launcher.js'],
+        extraResources: ['icon.png', 'tray.ico', 'icon.ico'],
         afterPack: async ({ appOutDir }) => {
-          const source = join(stagingDir, archiveName)
-          const dest = join(appOutDir, 'resources', archiveName)
-          // 同卷直接链接只读物料，避开 Windows copyfile 对大文件的锁冲突。
-          try {
-            await link(source, dest)
-            log?.('已硬链接离线物料')
-          } catch (error) {
-            const code = (error as NodeJS.ErrnoException).code
-            if (!code || !['EXDEV', 'EPERM', 'ENOTSUP', 'EINVAL', 'EBUSY'].includes(code)) throw error
-            log?.('无法硬链接，流式写入离线物料')
-            await pipeline(createReadStream(source), createWriteStream(dest, { flags: 'wx' }))
+          const root = join(appOutDir, 'resources')
+          const runtime = join(root, 'runtime')
+          const dsh = join(root, 'app.asar.unpacked', 'dsh')
+          await mkdir(join(runtime, 'cli'), { recursive: true })
+          await mkdir(join(runtime, 'bin'), { recursive: true })
+          await mkdir(dsh, { recursive: true })
+          // staging 与输出目录同卷，直接移动已准备好的目录，避免逐个复制大文件。
+          await rename(join(stagingDir, 'resources', 'primary-runtime'), join(runtime, 'primary-runtime'))
+          await rename(join(stagingDir, 'resources', 'node_modules'), join(dsh, 'node_modules'))
+          await rename(join(stagingDir, 'plugin-launcher.js'), join(runtime, 'cli', 'plugin-launcher.js'))
+          await writeFile(join(runtime, 'versions.json'), JSON.stringify({
+            schemaVersion: 1, node: config.nodePackages, pnpm: config.pnpmVersion, python: config.pythonVersion
+          }, null, 2))
+          if (isWindows) {
+            await writeFile(join(runtime, 'bin', 'node.cmd'), '@"%~dp0..\\primary-runtime\\dependencies\\node\\bin\\node.exe" %*\r\n')
+            if (!signing) await applyIcon(join(appOutDir, 'DeepSeek Harness.exe'), icon, config.dshVersion)
+            await writeManifest(appOutDir, stagingDir)
           }
+          log?.('已内置 DSH 和独立运行时')
         },
-        win: isWindows ? { target: ['nsis'], signAndEditExecutable: signing } : undefined,
+        win: isWindows ? { target: ['nsis'], icon, signAndEditExecutable: signing } : undefined,
         linux: isWindows ? undefined : { target: ['deb'] },
         nsis: {
+          script: join(stagingDir, 'offline.nsi'),
+          installerLanguages: ['zh_CN'],
+          installerIcon: icon,
+          uninstallerIcon: icon,
+          packElevateHelper: false,
+          preCompressedFileExtensions: [],
           oneClick: false,
           allowToChangeInstallationDirectory: true,
           createDesktopShortcut: true
@@ -81,4 +93,44 @@ export async function buildInstaller(
       log?.(`清理临时输出失败：${error.message}`)
     })
   }
+}
+
+async function applyIcon(file: string, icon: string, version: string) {
+  const { NtExecutable, NtExecutableResource, Resource, Data } = await import('resedit')
+  const exe = NtExecutable.from(await readFile(file))
+  const resources = NtExecutableResource.from(exe)
+  const icons = Data.IconFile.from(await readFile(icon)).icons.map(item => item.data)
+  const [group] = Resource.IconGroupEntry.fromEntries(resources.entries)
+  Resource.IconGroupEntry.replaceIconsForResource(resources.entries, group.id, group.lang, icons)
+  for (const info of Resource.VersionInfo.fromEntries(resources.entries)) {
+    info.setFileVersion(version.split('-')[0])
+    info.setProductVersion(version.split('-')[0])
+    for (const lang of info.getAllLanguagesForStringValues()) {
+      info.setStringValues(lang, {
+        ProductVersion: version, FileVersion: version,
+        ProductName: 'DeepSeek Harness', FileDescription: 'DeepSeek Harness',
+        OriginalFilename: 'DeepSeek Harness.exe', InternalName: 'DeepSeek Harness'
+      })
+    }
+    info.outputToResourceEntries(resources.entries)
+  }
+  resources.outputResource(exe)
+  await writeFile(file, Buffer.from(exe.generate()))
+}
+
+// 卸载清单嵌入卸载器，目录只做非递归清理，保留安装后新增的文件。
+async function writeManifest(root: string, stagingDir: string) {
+  const files: string[] = []
+  const dirs: string[] = []
+  const entries = await readdir(root, { recursive: true, withFileTypes: true })
+  for (const entry of entries) {
+    const path = relative(root, join(entry.parentPath, entry.name))
+    if (path.length > 900 || /[\r\n*?]/.test(path) || entry.isSymbolicLink()) {
+      throw new Error('无法安全记录卸载文件 ' + path)
+    }
+    if (entry.isDirectory()) dirs.push('D' + path)
+    else files.push('F' + path)
+  }
+  dirs.sort((a, b) => b.length - a.length)
+  await writeFile(join(stagingDir, 'installed-files.txt'), [...files, ...dirs, ''].join('\r\n'), 'utf16le')
 }

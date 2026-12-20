@@ -2,6 +2,11 @@
 export const DSH_REGISTRY = 'https://registry.npmmirror.com'
 export const NODE_MIRROR = 'https://npmmirror.com/mirrors/node/'
 export const DSH_PACKAGE = '@deepseek-ai/dsh'
+// profile 用作用户数据目录和安装包文件名的一部分。
+export function validProfile(value: string): boolean {
+  return !!value && !/[\\/:*?"<>|\x00-\x1f]|[. ]$/.test(value) && value !== 'node_modules'
+}
+
 export const VERSION_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/
 
 /** DSH 0.2.2+ 要求宿主 Node >= 24.9.0；低于此版本打进包会导致应用起不来 */

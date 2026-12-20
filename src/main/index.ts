@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { DEFAULT_CONFIG, type PackConfig, type PackProgress } from '../shared/types'
-import { NODE_MIN_VERSION, VERSION_RE, atLeastVersion } from '../shared/constants'
+import { NODE_MIN_VERSION, VERSION_RE, validProfile, atLeastVersion } from '../shared/constants'
 import {
   checkDshVersion,
   checkNodeVersion,
@@ -14,8 +14,7 @@ import {
   fetchPnpm,
   fetchPython,
   writeRuntimeManifest,
-  fetchNodeRuntime,
-  archiveResources
+  fetchNodeRuntime
 } from './pack/materials'
 import { assembleApp } from './pack/assemble'
 import { runBuilder } from './pack/run-builder'
@@ -69,7 +68,7 @@ function validate(config: PackConfig): string | null {
   if (!config.dshVersion.trim()) return '请填写 dsh 版本'
   if (!config.loginUrl.trim()) return '请填写内网登录页地址'
   if (!config.authUrl.trim()) return '请填写内网鉴权接口地址'
-  if (!config.profile.trim()) return '请填写 profile'
+  if (!validProfile(config.profile)) return '请填写有效的 profile 目录名'
   if (!config.nodePackages.trim()) return '请填写 Node.js 版本'
   if (!atLeastVersion(config.nodePackages, NODE_MIN_VERSION)) return `Node.js 版本需 ≥ ${NODE_MIN_VERSION}`
   if (![config.dshVersion, config.nodePackages, config.pnpmVersion, config.pythonVersion].every(v => VERSION_RE.test(v))) return '请填写有效的版本号'
@@ -141,7 +140,6 @@ async function runPack(config: PackConfig): Promise<void> {
     await installDsh(stagingDir, log)
     log('DSH 依赖安装完成')
     log('组装鉴权门、预热时序与插件挂载入口…')
-    await archiveResources(stagingDir, log)
     await assembleApp(stagingDir, config, log)
     const outputs = await runBuilder(stagingDir, config, log)
 

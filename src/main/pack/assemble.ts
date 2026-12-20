@@ -13,7 +13,7 @@ export async function assembleApp(stagingDir: string, config: PackConfig, log?: 
 
   const packageJsonPath = join(stagingDir, 'package.json')
   const packageJson = JSON.parse(await readFile(packageJsonPath, 'utf-8'))
-  const productName = `dsh-${config.dshVersion}-${config.profile}`
+  const productName = 'DeepSeek Harness'
   const replace = (value: unknown): unknown => {
     if (typeof value !== 'string') return value
     return value.replaceAll('__PRODUCT_NAME__', productName).replaceAll('__VERSION__', config.dshVersion)

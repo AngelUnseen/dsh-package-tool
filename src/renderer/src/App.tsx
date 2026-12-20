@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ClipboardEvent, KeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react'
 import { DEFAULT_CONFIG, type PackConfig, type PackProgress, type PackageType } from '../../shared/types'
-import { NODE_MIN_VERSION, VERSION_RE, atLeastVersion } from '../../shared/constants'
+import { NODE_MIN_VERSION, VERSION_RE, validProfile, atLeastVersion } from '../../shared/constants'
 
 /* ------------------------------------------------------------------ */
 /* 常量                                                                 */
@@ -61,7 +61,7 @@ const REQUIRED_FIELDS: StringConfigKey[] = [
 
 const FIELD_ERRORS: Partial<Record<StringConfigKey, string>> = {
   dshVersion: '请填写 dsh 版本',
-  profile: '请填写 profile 环境名',
+  profile: '请填写有效的 profile 目录名',
   loginUrl: '请填写有效的 http(s) 地址',
   authUrl: '请填写有效的 http(s) 地址',
   nodePackages: `请填写 Node.js 版本（≥${NODE_MIN_VERSION}）`,
@@ -101,6 +101,7 @@ function isValidField(key: StringConfigKey, value: string): boolean {
     case 'nodePackages':
       return VERSION_RE.test(v) && atLeastVersion(v, NODE_MIN_VERSION)
     case 'profile':
+      return validProfile(v)
     case 'outputDir':
       return v.length > 0
     default:
@@ -203,7 +204,6 @@ export default function App() {
   const [status, setStatus] = useState<StatusKind>('idle')
   const [stageStates, setStageStates] = useState<StageState[]>(STAGES.map(() => ''))
   const [completed, setCompleted] = useState(false)
-  const [resultPath, setResultPath] = useState('')
   const [toast, setToast] = useState('')
   const [shake, setShake] = useState(false)
   const [pluginTags, setPluginTags] = useState<string[]>(() => splitTags(DEFAULT_CONFIG.pluginTargets))
@@ -315,7 +315,6 @@ export default function App() {
     setPacking(true)
     setStatus('building')
     setCompleted(false)
-    setResultPath('')
     setSizes({})
     setLogs([])
     stageCursorRef.current = -1
@@ -334,7 +333,6 @@ export default function App() {
         setStageStates(STAGES.map(() => 'done'))
         setStatus('done')
         setCompleted(true)
-        setResultPath(`${config.outputDir}\\${artifactName}`)
         appendLog('ok', '安装包已生成至输出目录')
         showToast('打包完成，安装包已生成')
       }
@@ -568,10 +566,6 @@ export default function App() {
                     </div>
                   ))
                 )}
-              </div>
-              <div className={`result-banner${completed ? ' show' : ''}`}>
-                <IconCheck />
-                <div className="rb-txt"><strong>安装包生成完成</strong><span>{resultPath}</span></div>
               </div>
             </div>
           </aside>

@@ -1,18 +1,33 @@
 <!doctype html>
 <html lang="zh-CN">
-  <head>
-    <meta charset="UTF-8" />
-    <title>DSH 正在启动</title>
-    <style>
-      html, body { margin: 0; height: 100%; display: grid; place-items: center; font-family: system-ui, sans-serif; background: #f5f6f8; color: #333; }
-      .msg { text-align: center; }
-      .msg small { color: #888; }
-    </style>
-  </head>
-  <body>
-    <div class="msg">
-      <div>正在连接企业登录…</div>
-      <small>登录成功后将自动进入 DSH 工作台</small>
-    </div>
-  </body>
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+  <title>DeepSeek Harness</title>
+  <style>
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #f7f9fe; color: #19233b; font: 15px/1.7 system-ui, sans-serif }
+    main { text-align: center; width: min(560px, 80vw) }
+    h1 { font-size: 24px; margin: 16px 0 8px }
+    p { overflow-wrap: anywhere; margin: 0; color: #536582 }
+    i { display: inline-block; width: 30px; height: 30px; border-radius: 50%; border: 3px solid #dce6fc; border-top-color: #3868ef; animation: spin 1s linear infinite }
+    .error i { display: none }
+    .error h1 { color: #b42f29 }
+    button { margin-top: 22px; padding: 9px 26px; color: white; background: #3868ef; border: 0; border-radius: 7px; cursor: pointer }
+    @keyframes spin { to { transform: rotate(360deg) } }
+  </style>
+</head>
+<body>
+  <main><i></i><h1>DeepSeek Harness</h1><p>正在启动…</p><button hidden>重新验证</button></main>
+  <script>
+    const params = new URLSearchParams(location.search)
+    if (params.get('error') === '1') {
+      document.body.className = 'error'
+      document.querySelector('h1').textContent = '工作台启动失败'
+    }
+    const retry = document.querySelector('button')
+    retry.hidden = params.get('retry') !== '1'
+    retry.onclick = () => { location.href = 'index.html?retry=now' }
+    if (params.has('message')) document.querySelector('p').textContent = params.get('message')
+  </script>
+</body>
 </html>

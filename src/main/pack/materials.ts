@@ -117,20 +117,6 @@ export async function fetchNodeRuntime(
   return runtimeDir
 }
 
-/** 把物料打成单个压缩包：避免 electron-builder 逐文件复制大量 EXE 时被 Windows 实时防护锁定 */
-export async function archiveResources(stagingDir: string, log?: LogFn): Promise<string> {
-  const isWindows = process.platform === 'win32'
-  const archiveName = isWindows ? 'resources.zip' : 'resources.tar.gz'
-  const archive = join(stagingDir, archiveName)
-  const source = join(stagingDir, 'resources')
-  const args = isWindows
-    ? ['-a', '-cf', archive, '-C', source, '.']
-    : ['-czf', archive, '-C', source, '.']
-  log?.(`打包离线物料：${archiveName}`)
-  await run(tarCommand(), args, stagingDir)
-  return archive
-}
-
 export async function fetchDsh(version: string, staging: string, progress: Progress) {
   const url = DSH_REGISTRY + '/' + DSH_PACKAGE + '/-/dsh-' + version + '.tgz'
   await downloadFile(url, join(staging, '_download', 'dsh.tgz'), progress)

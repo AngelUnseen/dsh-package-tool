@@ -8,13 +8,13 @@
 
 - 打包对象：DSH 本体。`dsh web` 在本机起服务，浏览器加载网页。
 - 打包工具本身跑在有网开发机；产出的安装包跑在内网 Win10 / 方德 x86_64。
-- 安装后的应用：启动时并行预热 `dsh web` 子进程 + 请求内网鉴权接口；未登录显示企业登录页，通过后直接导航 `localhost:端口`；关闭时级联终止子进程。
+- 安装后的应用：启动时并行预热 `dsh web` 子进程 + 请求内网鉴权接口；未登录显示企业登录页，通过后直接导航 `localhost:端口`；关闭窗口后驻留托盘，退出应用时终止子进程。
 
 ## 运行时隔离约定（生成的应用）
 
 员工机可能已装任意版本 Node.js 或 DSH，生成的应用必须与之互不干扰：
 
-- 首次启动按版本解压到应用私有目录，设置子进程的 `DSH_PRIMARY_RUNTIME` 指向 `primary-runtime/`。该目录包含 `runtime.json` 和 `dependencies/{node,pnpm,python}`。通过绝对路径调用随包 Node，不改系统 PATH。
+- 安装时直接部署运行时，设置子进程的 `DSH_PRIMARY_RUNTIME` 指向 `resources/runtime/primary-runtime/`。该目录包含 `runtime.json` 和 `dependencies/{node,pnpm,python}`。通过绝对路径调用随包 Node，不改系统 PATH。
 - 子进程设 `DSH_HOME` 指向应用私有目录，使 profile / 凭据 / 插件与用户自己的 `~/.dsh` 隔离。已核实 DSH 0.2.2-rc.5 支持该变量，且它是 bootstrap-only（只能从继承环境传入，`.env` 无法覆盖）。
 - 清理继承来的 `NODE_OPTIONS` / `NODE_PATH`，仅在子进程 PATH 前置随包 Node 目录。
 - 插件安装固定 `--registry=<内网私服>` 并使用应用私有 npm 配置，避免用户全局 `.npmrc` 污染。
@@ -70,15 +70,21 @@ templates/app/   生成的应用模板：鉴权门 + dsh web 预热 + 插件挂�
 
 - 在目标系统上构建 x64 包。DSH 主包、Node.js、pnpm 从 npmmirror 下载，pnpm 需提供 `bin/pnpm.mjs`。Windows 使用 [Python 官方嵌入包](https://www.python.org/ftp/python/3.13.8/)，不含 pip 和第三方库。Linux 从 uv 发行清单获取对应的 python-build-standalone 并校验 SHA-256。
 - 下载节点按响应流的实际字节数更新，每 MB 按 1,000,000 字节计算。等待时仅显示节点名，下载时实时显示已下载量和总量。总量未知时显示“125MB / —”，完成后按实际大小显示“300MB / 300MB”。DSH 下载量只统计主包，生成安装包时由 npm 安装依赖，详情见运行日志。
-- 物料以单个压缩包随安装包分发，生成的应用首次启动时解压到应用私有目录；避免安装器逐文件复制大量 EXE。
-- 生成应用模板在 `templates/app/`：先显示加载页 → 解压 → 显示企业登录页 → 并行预热本机 `dsh web`（`127.0.0.1:3080`）→ 登录通过直接导航；`DSH_HOME` 隔离、退出级联终止子进程、插件安装通过 `runCli({ packageManager })` 注入随包运行时。
-- 打包工具自身使用普通文件目录，便于独立的 Node 子进程加载构建依赖。子进程关闭 Electron 的 ASAR 虚拟文件系统，生成的应用仍使用 ASAR。生成应用的构建配置统一放在 `src/main/pack/builder.ts`。electron-builder 24.13.3 通过 `extraResources` 复制 `app-config.json` 和 `plugin-launcher.js`。大物料在 `afterPack` 中硬链接到 `resources/`，跨卷等不支持硬链接的情况使用流式写入。这样可以避开本机反复报 EBUSY 的 `copyfile` 路径。构建期间不要修改物料。
-- 只导出目标安装包，忽略 `.blockmap`。先写输出目录下的临时文件，再重命名。未设置 `WIN_CSC_LINK` 或 `CSC_LINK` 时跳过 Windows 主程序签名和资源编辑，避免 winCodeSign 解压符号链接需要额外权限。此时主程序保留 Electron 默认图标和版本资源。
+
+### Windows 安装与启动
+
+- 安装器内嵌离线应用压缩包，安装时将其释放至 NSIS 临时目录再解压到选定路径。安装无需联网。运行时仍需访问企业鉴权服务，额外插件的首次安装需可访问包源。
+
+- 安装器文件名保留 DSH 版本和 profile。应用默认目录为 `%LOCALAPPDATA%\Programs\DeepSeek Harness`，点击“浏览”选择父目录时，自动追加一次 `DeepSeek Harness`。也可直接输入完整路径。最终目录须为空。`templates/app/offline.nsi` 不调用旧版卸载器。每个路径有独立卸载项，快捷方式重名时加离线版标识。卸载器按构建时嵌入的清单删除文件，目录非空时保留。
+- 与本机官方 Desktop 分开安装。请勿用旧版安装器覆盖新目录，也不要将个人文件保存在旧版安装目录内，旧卸载器仍可能递归清理目录。
+- 主程序和卸载程序分别为 `DeepSeek Harness.exe` 和 `Uninstall DeepSeek Harness.exe`。图标取自本机 DeepSeek Harness，内网应用使用独立的 AppUserModelID。未配置证书时由 resedit 写入主程序图标和版本信息。自定义 NSIS 脚本生成的卸载器未单独签名。
+- 打包工具使用独立 Node 子进程运行 electron-builder。构建输出和物料同卷，afterPack 直接移动目录。主进程、鉴权配置和状态页打入 `resources/app.asar`，DSH 依赖放在 `resources/app.asar.unpacked/dsh/node_modules`，启动器放在 `resources/runtime/cli`。不复制官方更新通道或签名。
+- 用户数据和启动日志位于 `%APPDATA%\dsh-offline\<profile>`。首次创建自定义 profile 时从 web 模板初始化，既有目录不覆盖。企业鉴权窗口与隐藏的工作台窗口使用独立会话，同时启动鉴权检查和本地预热。工作台使用本地服务提供的会话地址。鉴权返回 200 且工作台加载完成后才显示，401 打开登录页，网络异常和其他状态码提供重试。关闭窗口后驻留系统托盘，重新打开时再次鉴权。通过托盘菜单“退出”关闭本地服务。插件在工作台打开后后台安装，可能需要下次启动才能生效。启动异常请检查 `startup.log`。
 
 ## 实施阶段
 
 - [x] P1 GUI 骨架：表单 + 配置落盘 + 主进程占位进度
-- [ ] P2 取料与组装：Windows x64 已从头取料、构建 NSIS 安装包并核对内嵌压缩包，已用旧配置从 GUI 点击打包验证产出，目标机安装待验收
+- [ ] P2 取料与组装：Windows x64 已从头取料、构建 NSIS 安装包并核对内嵌压缩包，已验证自选目录和多目录共存，目标机待验收
 - [ ] P3 守卫层：鉴权门 + dsh web 预热 + 级联清理（写入生成的应用模板）
 - [ ] P4 插件挂载：安装后从内网私服 `dsh plugin add`
 - [ ] P5 方德真机验证
