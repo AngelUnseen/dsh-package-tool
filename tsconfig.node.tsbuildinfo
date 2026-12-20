@@ -1,1 +1,0 @@
-{"root":["./electron.vite.config.ts","./src/main/index.ts","./src/main/pack/assemble.ts","./src/main/pack/builder.ts","./src/main/pack/materials.ts","./src/preload/index.ts"],"version":"5.9.3"}
