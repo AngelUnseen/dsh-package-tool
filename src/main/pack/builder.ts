@@ -1,8 +1,9 @@
+import { electronVersion, prepareBuildTools } from './build-tools'
 import { build } from 'electron-builder'
 import { randomUUID } from 'node:crypto'
 import { createReadStream, createWriteStream } from 'node:fs'
 import { pipeline } from 'node:stream/promises'
-import { mkdir, rename, rm, readFile, writeFile, readdir } from 'node:fs/promises'
+import { copyFile, mkdir, rename, rm, readFile, writeFile, readdir } from 'node:fs/promises'
 import { join, relative } from 'node:path'
 import { installerName, type PackConfig } from '../../shared/types'
 import { digest, key, lookup, publish, timed } from './cache'
@@ -27,12 +28,34 @@ export async function buildInstaller(
   const workOutput = join(stagingDir, `dsh-builder-out-${randomUUID()}`)
   // 无签名证书时避免解压 winCodeSign 所需的符号链接权限。
   const signing = Boolean(process.env.WIN_CSC_LINK || process.env.CSC_LINK)
+  const previousLevel = process.env.ELECTRON_BUILDER_COMPRESSION_LEVEL
+  const fast = config.compressionMode === 'fast'
+  if (isWindows && fast) process.env.ELECTRON_BUILDER_COMPRESSION_LEVEL = '1'
+  let tools: Promise<void> | undefined
+  const startTools = (electron: boolean) => {
+    tools ??= prepareBuildTools(isWindows, electron, log).catch(error => {
+      log('预下载失败，交由 electron-builder 处理：' + error)
+    })
+  }
   try {
-    const dependencies = await timed(log, '准备 DSH 依赖', () => prepareDependencies(stagingDir, log))
+    const dependencies = await timed(log, '准备 DSH 依赖', () => prepareDependencies(stagingDir, log, () => {
+      phase('install')
+      startTools(true)
+    }))
     // Windows 未签名输出可完整复用。模板、动态配置和运行时任一变化均重新组装。
-    const snapshot = isWindows && !signing ? await snapshotId(stagingDir, dependencies.hash) : undefined
+    const appKey = signing ? undefined : await snapshotId(stagingDir, dependencies.hash, isWindows)
+    const snapshot = isWindows ? appKey : undefined
+    const target = join(config.outputDir, installerName(config))
+    const installerId = appKey && await installerCacheId(stagingDir, config, appKey)
+    const hit = installerId && await timed(log, '校验安装包缓存', () => lookup(installerId, log))
+    if (hit) {
+      phase('reuse')
+      await timed(log, '复用安装包', () => saveInstaller(hit, target, true))
+      return [target]
+    }
     const archive = snapshot && await lookup(snapshot, log)
     const prepackaged = archive ? join(workOutput, 'win-unpacked') : undefined
+    startTools(!archive)
     if (!archive) await dependencies.restore()
     phase('electron')
     log('正在准备 Electron 应用…')
@@ -45,6 +68,7 @@ export async function buildInstaller(
     }
     if (archive) log('正在压缩应用文件…')
     let appDir: string | undefined
+    await tools
     let start = performance.now()
     const report = (label: string) => {
       log(label + ' 耗时 ' + ((performance.now() - start) / 1000).toFixed(1) + ' 秒')
@@ -59,7 +83,7 @@ export async function buildInstaller(
         appId: 'com.internal.dsh.offline',
         productName: 'DeepSeek Harness',
         // DSH 的菜单依赖 CSS Anchor Positioning，与官方 Desktop 使用相同版本。
-        electronVersion: '44.11.5',
+        electronVersion,
         defaultArch: 'x64',
         directories: { output: workOutput },
         files: [
@@ -108,6 +132,7 @@ export async function buildInstaller(
         win: isWindows ? { target: ['nsis'], icon, signAndEditExecutable: signing } : undefined,
         linux: isWindows ? undefined : { target: ['deb'] },
         deb: isWindows ? undefined : {
+          compression: fast ? 'gz' : 'xz',
           maintainer: 'AngelUnseen <AngelUnseen@users.noreply.github.com>',
           afterInstall: join(stagingDir, 'deb-postinstall.sh'),
           fpm: ['--before-install', join(stagingDir, 'deb-preinstall.sh')]
@@ -128,22 +153,15 @@ export async function buildInstaller(
     }))
     report('压缩及生成安装包')
     phase('save')
-    const installer = results.find((file) => file.endsWith(isWindows ? '.exe' : '.deb'))
-    if (!installer) throw new Error('electron-builder 未返回安装包')
-    const target = join(config.outputDir, installerName(config))
-    log?.('正在保存安装包…')
-    const temp = target + '.' + randomUUID() + '.tmp'
-    try {
-      try {
-        await rename(installer, temp)
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'EXDEV') throw error
-        await pipeline(createReadStream(installer), createWriteStream(temp, { flags: 'wx' }))
-      }
-      await rename(temp, target)
-    } finally {
-      await rm(temp, { force: true })
+    const result = results.find((file) => file.endsWith(isWindows ? '.exe' : '.deb'))
+    if (!result) throw new Error('electron-builder 未返回安装包')
+    log('正在保存安装包…')
+    if (installerId) {
+      await timed(log, '保存安装包缓存', () => publish(installerId, file => copyFile(result, file)))
+        .catch(error => log('无法保存安装包缓存：' + error))
     }
+    start = performance.now()
+    await saveInstaller(result, target, false)
     report('保存安装包')
     if (snapshot && appDir && !archive) {
       const source = appDir
@@ -152,6 +170,9 @@ export async function buildInstaller(
     }
     return [target]
   } finally {
+    await tools
+    if (previousLevel === undefined) delete process.env.ELECTRON_BUILDER_COMPRESSION_LEVEL
+    else process.env.ELECTRON_BUILDER_COMPRESSION_LEVEL = previousLevel
     await timed(log, '释放构建目录', () => rm(workOutput, { recursive: true, force: true, maxRetries: 3 })).catch((error) => {
       console.error(error)
     })
@@ -199,7 +220,7 @@ async function writeManifest(root: string, stagingDir: string) {
 }
 
 // 归档规则、Electron 版本或运行时加工逻辑改变时同步更新版本。
-export async function snapshotId(dir: string, dependencies: string) {
+export async function snapshotId(dir: string, dependencies: string, windows = true) {
   const inputs = [
     'package.json', 'main.js', 'runtime.cjs', 'index.html', 'login.html', 'login-preload.js',
     'workspace-preload.js', 'icon.png', 'icon.ico', 'tray.ico', 'app-config.json', 'plugin-launcher.js',
@@ -208,5 +229,35 @@ export async function snapshotId(dir: string, dependencies: string) {
   ]
   const hashes = []
   for (const file of inputs) hashes.push(await digest(join(dir, file)))
-  return 'Windows 预构建应用:' + key('44.11.5-win-x64-v1', dependencies, inputs, hashes)
+  const platform = windows ? 'win' : 'linux'
+  const prefix = windows ? 'Windows 预构建应用:' : '方德应用:'
+  return prefix + key(electronVersion + '-' + platform + '-x64-v1', dependencies, inputs, hashes)
+}
+
+async function saveInstaller(source: string, target: string, cached: boolean) {
+  const temp = target + '.' + randomUUID() + '.tmp'
+  try {
+    if (cached) await copyFile(source, temp)
+    else {
+      try {
+        await rename(source, temp)
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EXDEV') throw error
+        await pipeline(createReadStream(source), createWriteStream(temp, { flags: 'wx' }))
+      }
+    }
+    await rename(temp, target)
+  } finally {
+    await rm(temp, { force: true })
+  }
+}
+
+export async function installerCacheId(dir: string, config: PackConfig, appKey: string) {
+  const scripts = config.packageType === 'windows-exe'
+    ? ['offline.nsi', 'cleanup.cjs', 'plugin-targets.txt']
+    : ['deb-preinstall.sh', 'deb-postinstall.sh']
+  const hashes = await Promise.all(scripts.map(file => digest(join(dir, file))))
+  const inputs = Object.entries(config).filter(([name]) => name !== 'outputDir').sort()
+  return '最终安装包:' + key('installer-v1', appKey, inputs, hashes,
+    require('electron-builder/package.json').version, process.env.ELECTRON_BUILDER_COMPRESSION_LEVEL)
 }

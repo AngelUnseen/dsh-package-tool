@@ -16,7 +16,7 @@ async function main() {
   if (config.packageType !== 'fangde-deb' || config.outputDir !== '/output' ||
       process.platform !== 'linux' || process.arch !== 'x64') throw new Error('方德构建环境不匹配')
   const dir = await mkdtemp('/tmp/dsh-')
-  await prepareMaterials(dir, config, log, phase, (received, total) => send({ download: { received, total } }))
+  await prepareMaterials(dir, config, log, phase)
   phase('assemble')
   await timed(log, '组装应用模板', () => assembleApp(dir, config, log, '/input'))
   phase('dependencies')

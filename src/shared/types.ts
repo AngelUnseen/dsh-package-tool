@@ -14,6 +14,7 @@ export interface PackConfig {
   nodePackages: string
   pluginTargets: string
   profile: string
+  compressionMode: 'normal' | 'fast'
   packageType: PackageType
   outputDir: string
   pnpmVersion: string
@@ -39,11 +40,9 @@ export function installerPreview(config: Partial<InstallerFields>): string {
 }
 
 export interface PackProgress {
-  phase: string
-  percent: number
-  download?: { received: number; total?: number }
+  stage: 0 | 1 | 2
   message: string
-  level: 'info' | 'success' | 'warn' | 'error'
+  reused: boolean
 }
 
 export const DEFAULT_CONFIG: PackConfig = {
@@ -54,8 +53,20 @@ export const DEFAULT_CONFIG: PackConfig = {
   nodePackages: '24.9.0',
   pluginTargets: 'dsh-mcp-connector',
   profile: 'pmx',
+  compressionMode: 'normal',
   packageType: 'windows-exe',
   outputDir: 'D:\\pack-output',
   pnpmVersion: '11.28.5',
   pythonVersion: '3.13.8'
+}
+
+export interface CacheItem {
+  id: string
+  label: string
+  bytes: number
+}
+
+export interface CacheReport {
+  items: CacheItem[]
+  warnings: string[]
 }

@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ClipboardEvent, KeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react'
 import { DEFAULT_CONFIG, INSTALLER_SUFFIX, installerPreview, type AuthMethod, type PackConfig, type PackProgress, type PackageType } from '../../shared/types'
+import { CacheDialog } from './CacheDialog'
 import { Changelog } from './Changelog'
 import { AUTH_METHODS, NODE_MIN_VERSION, VERSION_RE, validAuthBaseUrl, validProfile, atLeastVersion } from '../../shared/constants'
 
@@ -8,10 +9,9 @@ import { AUTH_METHODS, NODE_MIN_VERSION, VERSION_RE, validAuthBaseUrl, validProf
 /* 常量                                                                 */
 /* ------------------------------------------------------------------ */
 
-type StringConfigKey = Exclude<keyof PackConfig, 'packageType' | 'authMethod'>
-type StageState = '' | 'active' | 'done' | 'fail'
-type LogLevel = 'info' | 'ok' | 'warn' | 'err'
-type StatusKind = 'idle' | 'building' | 'done'
+type StringConfigKey = Exclude<keyof PackConfig, 'packageType' | 'authMethod' | 'compressionMode'>
+type LogLevel = 'info' | 'ok' | 'err'
+type StatusKind = 'idle' | 'building' | 'done' | 'failed'
 
 interface LogItem {
   id: number
@@ -36,19 +36,14 @@ interface TextFieldProps {
   control?: ReactNode
 }
 
-const STAGE_NAMES = {
-  materials: '并行准备物料',
-  'extract-runtime': '解压运行时',
-  assemble: '组装应用模板',
-  dependencies: '准备 DSH 依赖',
-  electron: '构建 Electron 应用',
-  manifest: '生成安装清单',
-  compress: '压缩安装包',
-  save: '保存安装包',
-  finish: '完成打包'
+const STAGES = ['准备打包文件', '配置应用', '生成安装包', '打包完成']
+
+function duration(ms: number, running = false) {
+  if (ms < 1000) return running ? '0 秒' : '不到 1 秒'
+  const seconds = Math.floor(ms / 1000)
+  const minutes = Math.floor(seconds / 60)
+  return minutes ? minutes + ' 分 ' + (seconds % 60) + ' 秒' : seconds + ' 秒'
 }
-const STAGES = Object.values(STAGE_NAMES)
-const PHASE_TO_STAGE = Object.fromEntries(Object.keys(STAGE_NAMES).map((phase, i) => [phase, i]))
 
 const REQUIRED_FIELDS: StringConfigKey[] = [
   'dshVersion',
@@ -72,12 +67,6 @@ const FIELD_ERRORS: Partial<Record<StringConfigKey, string>> = {
   pythonVersion: '请填写有效的 Python 版本'
 }
 
-const LEVEL_LABEL: Record<LogLevel, string> = {
-  info: '进度',
-  ok: '完成',
-  warn: '提醒',
-  err: '错误'
-}
 
 const TYPE_CARDS: Array<{ value: PackageType; title: string; sub: string; icon: ReactNode }> = [
   { value: 'windows-exe', title: 'Windows 安装包', sub: INSTALLER_SUFFIX['windows-exe'], icon: <IconMonitor /> },
@@ -192,7 +181,8 @@ function IconChevron() {
   return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M6 9l6 6 6-6" /></svg>
 }
 
-function SelectField({ label, value, options, onChange }: {
+function SelectField({ name, label, value, options, onChange }: {
+  name: 'authMethod'
   label: string
   value: string
   options: Array<{ value: string; label: string }>
@@ -200,6 +190,30 @@ function SelectField({ label, value, options, onChange }: {
 }) {
   const [open, setOpen] = useState(false)
   const rootRef = useRef<HTMLDivElement>(null)
+  const menuRef = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const menu = menuRef.current
+    const trigger = rootRef.current?.querySelector('button')
+    if (!open || !menu || !trigger) return
+    // 原生顶层浮窗不受表单滚动容器裁切，也不参与文档排版。
+    menu.setAttribute('popover', 'manual')
+    menu.showPopover()
+    const rect = trigger.getBoundingClientRect()
+    const below = window.innerHeight - rect.bottom - 8
+    const above = rect.top - 8
+    const up = below < menu.offsetHeight && above > below
+    menu.style.width = rect.width + 'px'
+    menu.style.left = rect.left + 'px'
+    menu.style.maxHeight = Math.min(220, up ? above : below) + 'px'
+    menu.style.top = (up ? rect.top - menu.offsetHeight - 4 : rect.bottom + 4) + 'px'
+    const close = (event: Event) => { if (event.target !== menu) setOpen(false) }
+    window.addEventListener('scroll', close, true)
+    window.addEventListener('resize', close)
+    return () => {
+      window.removeEventListener('scroll', close, true)
+      window.removeEventListener('resize', close)
+    }
+  }, [open])
   const selected = options.find((opt) => opt.value === value)
 
   useEffect(() => {
@@ -219,7 +233,7 @@ function SelectField({ label, value, options, onChange }: {
   }, [open])
 
   return (
-    <div className={selected ? "field" : "field error"} data-field="authMethod" ref={rootRef}>
+    <div className={selected ? "field" : "field error"} data-field={name} ref={rootRef}>
       <label>{label}<span className="req">*</span></label>
       <div className="select-custom">
         <button
@@ -241,7 +255,7 @@ function SelectField({ label, value, options, onChange }: {
           <span className="select-arrow"><IconChevron /></span>
         </button>
         {open && (
-          <div className="select-menu" role="listbox">
+          <div ref={menuRef} className="select-menu" role="listbox">
             {options.map((opt) => (
               <button
                 type="button"
@@ -260,7 +274,7 @@ function SelectField({ label, value, options, onChange }: {
           </div>
         )}
       </div>
-      {!selected && <span className="err-msg">请选择有效的鉴权方式</span>}
+      {!selected && <span className="err-msg">请选择有效的{label}</span>}
     </div>
   )
 }
@@ -272,19 +286,18 @@ function SelectField({ label, value, options, onChange }: {
 export default function App() {
   const [config, setConfig] = useState<PackConfig>(DEFAULT_CONFIG)
   const [checks, setChecks] = useState<Partial<Record<StringConfigKey, 'editing' | 'checked'>>>({})
-  const [sizes, setSizes] = useState<Record<number, string>>({})
+  const [starts, setStarts] = useState<number[]>([])
+  const [clock, setClock] = useState(0)
+  const [reused, setReused] = useState(false)
   const [logs, setLogs] = useState<LogItem[]>([])
   const [packing, setPacking] = useState(false)
   const [status, setStatus] = useState<StatusKind>('idle')
-  const [stageStates, setStageStates] = useState<StageState[]>(STAGES.map(() => ''))
-  const [completed, setCompleted] = useState(false)
   const [toast, setToast] = useState({ text: '', success: false })
   const [shake, setShake] = useState(false)
   const [pluginTags, setPluginTags] = useState<string[]>(() => splitTags(DEFAULT_CONFIG.pluginTargets))
   const [pluginDraft, setPluginDraft] = useState('')
 
   const logIdRef = useRef(0)
-  const stageCursorRef = useRef(-1)
   const logRef = useRef<HTMLDivElement>(null)
   const pluginInputRef = useRef<HTMLInputElement>(null)
   const toastTimer = useRef<number | undefined>(undefined)
@@ -304,28 +317,28 @@ export default function App() {
     toastTimer.current = window.setTimeout(() => setToast({ text: '', success: false }), 3000)
   }, [])
 
-  /** 真实 onProgress：日志来自后端推送，阶段按稳定 phase 标识直映点亮 */
-  const handleProgress = useCallback((p: PackProgress) => {
-    const level: LogLevel = p.level === 'success' ? 'ok' : p.level === 'error' ? 'err' : p.level
-    if (p.download) {
-      const { received, total } = p.download
-      if (total == null && received === 0) return
-      const mb = (n: number) => Number((n / 1e6).toFixed(2)) + 'MB'
-      const size = mb(received) + ' / ' + (total == null ? '—' : mb(total))
-      setSizes((prev) => ({ ...prev, [PHASE_TO_STAGE[p.phase]]: size }))
-      return
-    }
-    appendLog(level, p.message)
-
-    const hint = PHASE_TO_STAGE[p.phase]
-    if (hint !== undefined && hint > stageCursorRef.current) {
-      stageCursorRef.current = hint
-      setStageStates(STAGES.map((_, i) => (i < hint ? 'done' : i === hint ? 'active' : '')))
-    }
-    if (p.level === 'error') {
-      setStageStates((prev) => prev.map((s, i) => (i === stageCursorRef.current ? 'fail' : s)))
-    }
+  const handleProgress = useCallback((event: PackProgress) => {
+    const now = performance.now()
+    setStarts(prev => event.stage < prev.length ? prev : [...prev, now])
+    setClock(now)
+    if (event.reused) setReused(true)
+    appendLog('info', event.message)
   }, [appendLog])
+
+  useEffect(() => {
+    if (!packing) return
+    const timer = window.setInterval(() => setClock(performance.now()), 500)
+    return () => window.clearInterval(timer)
+  }, [packing])
+
+  const openLog = async () => {
+    try {
+      const error = await window.packApi.openLog()
+      if (error) showToast(error)
+    } catch {
+      showToast('无法打开详细日志，请稍后重试。')
+    }
+  }
 
   useEffect(() => {
     window.packApi.loadConfig().then((saved) => {
@@ -386,33 +399,35 @@ export default function App() {
 
     setPacking(true)
     setStatus('building')
-    setCompleted(false)
-    setSizes({})
+    const started = performance.now()
+    setClock(started)
+    setStarts([started])
+    setReused(false)
     setLogs([])
-    stageCursorRef.current = -1
-    setStageStates(STAGES.map(() => ''))
-    appendLog('info', `开始打包应用 ${config.productVersion.trim()}（${config.packageType === 'windows-exe' ? 'Windows' : '方德桌面'}）`)
+    appendLog('info', config.packageType === 'windows-exe' ? '开始制作 Windows 安装包' : '开始制作方德安装包')
 
     try {
       const result = await window.packApi.startPack(config)
       if (!result.ok) {
-        setStageStates((prev) => prev.map((s, i) => (i === stageCursorRef.current ? 'fail' : s)))
-        setStatus('idle')
-        appendLog('err', result.error ?? '打包失败')
-        showToast(result.error ?? '打包失败')
+        const message = result.error ?? '打包失败，请重试。'
+        setStatus('failed')
+        appendLog('err', message)
+        showToast(message)
       } else {
-        setStageStates(STAGES.map(() => 'done'))
+        const end = performance.now()
+        setClock(end)
         setStatus('done')
-        setCompleted(true)
-        showToast('打包完成，安装包已生成', true)
+        if (result.message) appendLog('ok', result.message)
+        appendLog('ok', '打包完成，共用时 ' + duration(end - started))
+        showToast('打包完成，安装包已保存', true)
       }
     } catch {
       const message = '无法获取打包结果，请重新打开工具后重试。'
-      setStageStates((prev) => prev.map((s, i) => (i === stageCursorRef.current ? 'fail' : s)))
-      setStatus('idle')
+      setStatus('failed')
       appendLog('err', message)
       showToast(message)
     } finally {
+      setClock(performance.now())
       setPacking(false)
     }
   }
@@ -467,7 +482,8 @@ export default function App() {
     />
   )
 
-  const statusLabel = status === 'building' ? '打包中' : status === 'done' ? '已完成' : '待机'
+  const statusLabel = { building: '打包中', done: '已完成', idle: '待开始', failed: '未完成' }[status]
+  const current = starts.length - 1
 
   return (
     <>
@@ -477,6 +493,23 @@ export default function App() {
           <div className="brand-mark"><IconBox /></div>
           <div><h1>dsh 内网应用打包工具</h1></div>
           <Changelog />
+          <div className="header-actions">
+            <CacheDialog disabled={packing} />
+            <button type="button" className="btn btn-ghost quick-mode" aria-pressed={config.compressionMode === 'fast'}
+              disabled={packing} title={config.compressionMode === 'fast' ? '已开启快速压缩，点击恢复标准模式' : '启用快速压缩，安装包会更大'}
+              onClick={() => update('compressionMode', config.compressionMode === 'fast' ? 'normal' : 'fast')}>
+              <IconBolt />快速
+            </button>
+            <button
+              type="button"
+              className={`btn btn-primary${packing ? ' running' : ''}${shake ? ' shake' : ''}`}
+              onClick={startPack}
+              disabled={packing}
+            >
+              {packing ? <IconSpinner /> : <IconBox />}
+              <span>{packing ? '打包中…' : status === 'done' ? '重新打包' : '开始打包'}</span>
+            </button>
+          </div>
         </div>
 
         {/* 主体：左表单 + 右控制台 */}
@@ -522,6 +555,7 @@ export default function App() {
                 <div className="field-grid">
                   {textField('authBaseUrl', '鉴权地址', 'http://10.0.0.5:8080')}
                   <SelectField
+                    name="authMethod"
                     label="鉴权方式"
                     value={config.authMethod}
                     options={AUTH_METHODS.map((m) => ({ value: m.id, label: m.label }))}
@@ -595,52 +629,49 @@ export default function App() {
               <span className="gate-hint">
                 <IconBox />安装包预览 <b className="ap-name">{installerPreview(config)}</b>
               </span>
-              <span className="spacer" />
-              <button
-                type="button"
-                className={`btn btn-primary${packing ? ' running' : ''}${shake ? ' shake' : ''}`}
-                onClick={startPack}
-                disabled={packing}
-              >
-                {packing ? <IconSpinner /> : <IconBolt />}
-                <span>{packing ? '打包中…' : completed ? '重新打包' : '开始打包'}</span>
-              </button>
             </div>
           </div>
 
-          {/* 控制台 */}
           <aside className="console">
             <div className="console-head">
-              <h2>控制台</h2>
-              <span className={`status-pill${status === 'building' ? ' building' : status === 'done' ? ' done' : ''}`}>{statusLabel}</span>
+              <h2>打包进度</h2>
+              <span className={'status-pill ' + status}>{statusLabel}</span>
             </div>
-
-            <div className="console-scroll">
-              <div className="cblock">
-                <ol className="stages">
-                  {STAGES.map((name, i) => (
-                    <li key={name} className={stageStates[i]}>
+            <div className="cblock timeline">
+              <ol className="stages">
+                {STAGES.map((name, i) => {
+                  const state = status === 'done' || i < current ? 'done' : i !== current ? ''
+                    : status === 'failed' ? 'fail' : 'active'
+                  const elapsed = starts[i] === undefined ? '' : duration((starts[i + 1] ?? clock) - starts[i], state === 'active')
+                  return (
+                    <li key={name} className={state} aria-current={state === 'active' ? 'step' : undefined}>
                       <span className="st-dot">
-                        {stageStates[i] === 'done' ? <IconCheck /> : stageStates[i] === 'fail' ? <IconCross /> : null}
+                        {state === 'done' ? <IconCheck /> : state === 'fail' ? <IconCross /> : null}
                       </span>
-                      <span className="st-name">{name}</span>
-                      {sizes[i] && <span className="st-size">（{sizes[i]}）</span>}
+                      <span className="st-name">{i === 2 && reused ? '保存已有安装包' : name}</span>
+                      {i === 2 && reused && state === 'done' && <span className="reuse-tag">已复用</span>}
+                      <span className="st-time">{elapsed}</span>
                     </li>
-                  ))}
-                </ol>
+                  )
+                })}
+              </ol>
+              <div className="elapsed">
+                {packing ? '已用时间' : '总用时'}
+                <strong>{starts.length ? duration(clock - starts[0], packing) : '—'}</strong>
               </div>
             </div>
-
             <div className="cblock log-block">
-              <div className="cblock-title">运行日志</div>
-              <div className="log-wrap" ref={logRef}>
+              <div className="cblock-title">
+                <h2>打包动态</h2>
+                <button type="button" onClick={openLog}>查看详细日志</button>
+              </div>
+              <div className="log-wrap" ref={logRef} role="log" aria-label="打包动态">
                 {logs.length === 0 ? (
                   <div className="log-empty">点击「开始打包」后，这里会显示打包进度。</div>
                 ) : (
                   logs.map((line) => (
                     <div className={`log-line ${line.level}`} key={line.id}>
                       <span className="t">{line.time}</span>
-                      <span className="lv">{LEVEL_LABEL[line.level]}</span>
                       <span className="msg">{line.msg}</span>
                     </div>
                   ))

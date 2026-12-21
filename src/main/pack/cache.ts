@@ -14,7 +14,7 @@ export function key(...parts: unknown[]) {
   return createHash('sha256').update(JSON.stringify(parts)).digest('hex')
 }
 
-function cacheRoot() {
+export function cacheRoot() {
   return process.env.DSH_PACK_CACHE || join(homedir(), '.dsh-package-tool', 'cache-v1')
 }
 

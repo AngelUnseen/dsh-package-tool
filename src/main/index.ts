@@ -1,10 +1,12 @@
-import { app, BrowserWindow, ipcMain, dialog } from 'electron'
+import { app, BrowserWindow, ipcMain, dialog, shell } from 'electron'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { DEFAULT_CONFIG, type AuthMethod, type PackConfig, type PackProgress } from '../shared/types'
 import { AUTH_METHODS, NODE_MIN_VERSION, VERSION_RE, validAuthBaseUrl, validProfile, atLeastVersion } from '../shared/constants'
 import { prepareMaterials } from './pack/materials'
+import { packProgress } from './pack/progress'
+import { manageCaches } from './pack/manage-caches'
 import { timed } from './pack/cache'
 import { assembleApp } from './pack/assemble'
 import { buildInDocker, DockerError, useDocker } from './pack/docker'
@@ -13,12 +15,15 @@ import { appendFileSync } from 'node:fs'
 
 const CONFIG_FILE = () => join(app.getPath('userData'), 'pack-config.json')
 
+const LOG_FILE = () => join(app.getPath('userData'), 'pack.log')
+
 let mainWindow: BrowserWindow | null = null
 let packing = false
+let managingCache = false
 
 function diagnostic(message: string) {
   try {
-    appendFileSync(join(app.getPath('userData'), 'pack.log'), new Date().toISOString() + ' ' + message + '\n')
+    appendFileSync(LOG_FILE(), new Date().toISOString() + ' ' + message + '\n')
   } catch {
     // 日志目录不可写时仍允许报告原始错误。
   }
@@ -28,7 +33,6 @@ process.on('uncaughtExceptionMonitor', (error) => diagnostic(error.stack ?? erro
 app.on('before-quit', () => diagnostic('工具退出，打包中=' + packing))
 
 function emit(progress: PackProgress) {
-  if (progress.level === 'error') diagnostic(progress.message)
   if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return
   mainWindow.webContents.send('pack:progress', progress)
 }
@@ -39,7 +43,9 @@ function normalizeConfig(input: unknown, loading = false): PackConfig {
   const config = { ...DEFAULT_CONFIG }
   for (const key of Object.keys(config) as (keyof PackConfig)[]) {
     const value = raw[key]
-    if (key === 'packageType') {
+    if (key === 'compressionMode') {
+      config[key] = value === 'fast' ? 'fast' : 'normal'
+    } else if (key === 'packageType') {
       if (value === 'windows-exe' || value === 'fangde-deb') config[key] = value
     } else if (key === 'authMethod') {
       if (AUTH_METHODS.some((m) => m.id === value)) config.authMethod = value as AuthMethod
@@ -89,13 +95,13 @@ function validate(config: PackConfig): string | null {
 
 function failureMessage(error: unknown, step: string): string {
   const detail = error instanceof Error ? error.message : String(error)
-  diagnostic(step + '：' + detail)
+  diagnostic(step + '：' + (error instanceof Error ? error.stack ?? detail : detail))
   if (error instanceof DockerError) return error.message
   if (/ENOSPC|no space left/i.test(detail)) return '磁盘空间不足，请清理空间后重试。'
   if (/EACCES|EPERM|EBUSY|access is denied/i.test(detail)) return '无法写入文件，请关闭占用文件的程序，并检查目录权限。'
   if (/fetch failed|ETIMEDOUT|ECONN|ENOTFOUND|EAI_AGAIN/i.test(detail)) return '无法连接下载服务，请检查网络后重试。'
   if (/HTTP 404/.test(detail)) return step + '失败，未找到对应版本，请核对版本号。'
-  return step + '失败，请重试。若问题仍然存在，请查看诊断日志 pack.log。'
+  return step + '失败，请重试或点击「查看详细日志」了解原因。'
 }
 
 async function runPack(config: PackConfig) {
@@ -106,45 +112,42 @@ async function runPack(config: PackConfig) {
     if (docker) throw error
     return mkdtemp(join(tmpdir(), 'dsh-pack-'))
   })
-  const stages: Record<string, number> = {
-    materials: 5, 'extract-runtime': 25, assemble: 35, dependencies: 40, electron: 55,
-    manifest: 70, compress: 75, save: 95, finish: 98
-  }
-  let phase = 'materials'
-  const log = (message: string) => {
-    diagnostic(message)
-    emit({ phase, percent: stages[phase], message, level: 'info' })
-  }
-  const setPhase = (name: string) => { phase = name }
+  const setPhase = packProgress(emit)
   let outputs: string[] | undefined
   try {
-    const progress = (received: number, total?: number) =>
-      emit({ phase, percent: stages[phase], level: 'info', message: '', download: { received, total } })
     if (docker) {
-      outputs = await timed(log, 'Docker 方德打包', () =>
-        buildInDocker(stagingDir, config, app.getAppPath(), log, diagnostic, setPhase, progress))
+      setPhase('docker')
+      outputs = await timed(diagnostic, 'Docker 方德打包', () =>
+        buildInDocker(stagingDir, config, app.getAppPath(), diagnostic, diagnostic, setPhase))
     } else {
-      await prepareMaterials(stagingDir, config, log, setPhase, progress)
-      phase = 'assemble'
-      await timed(log, '组装应用模板', () => assembleApp(stagingDir, config, log, app.getAppPath()))
-      phase = 'dependencies'
-      outputs = await timed(log, '安装包构建进程', () => runBuilder(stagingDir, config, log, diagnostic, setPhase))
+      await prepareMaterials(stagingDir, config, diagnostic, setPhase)
+      setPhase('assemble')
+      await timed(diagnostic, '组装应用模板', () => assembleApp(stagingDir, config, diagnostic, app.getAppPath()))
+      setPhase('dependencies')
+      outputs = await timed(diagnostic, '安装包构建进程', () => runBuilder(stagingDir, config, diagnostic, diagnostic, setPhase))
     }
   } catch (error) {
     return { ok: false, error: failureMessage(error, '打包') }
   } finally {
-    if (outputs) phase = 'finish'
-    await timed(log, '释放临时工作目录', () => rm(stagingDir, { recursive: true, force: true })
+    await timed(diagnostic, '释放临时工作目录', () => rm(stagingDir, { recursive: true, force: true })
       .catch(error => diagnostic(String(error))))
-    log('总耗时 ' + ((performance.now() - started) / 1000).toFixed(1) + ' 秒')
+    diagnostic('总耗时 ' + ((performance.now() - started) / 1000).toFixed(1) + ' 秒')
   }
   const message = '安装包已保存到 ' + outputs.join('、')
   diagnostic(message)
-  emit({ phase, percent: 100, message, level: 'success' })
-  return { ok: true }
+  return { ok: true, message }
 }
 
 function registerIpc() {
+  ipcMain.handle('log:open', async () => {
+    try {
+      await access(LOG_FILE())
+      return await shell.openPath(LOG_FILE()) ? '无法打开日志，请检查系统的默认文本编辑器。' : ''
+    } catch {
+      return '还没有日志，请先开始打包。'
+    }
+  })
+
   ipcMain.handle('dialog:choose-output-dir', async () => {
     const result = await dialog.showOpenDialog(mainWindow!, {
       properties: ['openDirectory', 'createDirectory']
@@ -166,7 +169,19 @@ function registerIpc() {
     return true
   })
 
+  ipcMain.handle('cache:manage', async (_event, selected: unknown) => {
+    if (packing || managingCache) throw new Error('打包或缓存操作正在进行')
+    if (!Array.isArray(selected) || !selected.every(id => typeof id === 'string')) throw new Error('缓存选项无效')
+    managingCache = true
+    try {
+      return await manageCaches(selected)
+    } finally {
+      managingCache = false
+    }
+  })
+
   ipcMain.handle('pack:start', async (_event, input: unknown) => {
+    if (managingCache) return { ok: false, error: '正在管理缓存，请稍后重试' }
     if (packing) return { ok: false, error: '已有打包任务在进行中' }
     packing = true
     try {

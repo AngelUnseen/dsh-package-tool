@@ -7,6 +7,7 @@ export default defineConfig({
       rollupOptions: {
         input: {
           index: 'src/main/index.ts',
+          'cache-worker': 'src/main/pack/cache-worker.ts',
           'builder-worker': 'src/main/pack/builder-worker.ts',
           'docker-worker': 'src/main/pack/docker-worker.ts'
         }

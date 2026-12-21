@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { installerName, type PackConfig } from '../../shared/types'
 import { key, timed } from './cache'
-import type { LogFn, Progress } from './materials'
+import type { LogFn } from './materials'
 
 const recipe = `FROM node:24-bookworm
 WORKDIR /opt/dsh
@@ -13,6 +13,7 @@ RUN npm install --registry=https://registry.npmmirror.com --no-audit --no-fund -
 ENV NODE_PATH=/opt/dsh/node_modules HOME=/cache
 CMD ["node", "/input/main/docker-worker.js"]
 `
+export const cacheVolume = 'dsh-package-linux-cache-v1'
 export const image = 'dsh-package-tool:deb-' + key(recipe).slice(0, 12)
 export class DockerError extends Error {}
 
@@ -59,7 +60,7 @@ export async function ensureImage(log: LogFn, diagnostic: LogFn, run = runDocker
       await run(['build', '--platform', 'linux/amd64', '--tag', image, '-'], diagnostic, recipe)
     } catch (error) {
       diagnostic(String(error))
-      throw new DockerError('方德构建镜像准备失败，请检查 Docker Hub 和 npm 镜像网络，详见 pack.log。')
+      throw new DockerError('无法准备方德打包环境，请检查网络连接后重试。')
     }
   }
 }
@@ -67,11 +68,11 @@ export async function ensureImage(log: LogFn, diagnostic: LogFn, run = runDocker
 export function containerArgs(input: string, output: string) {
   return ['run', '--rm', '--init', '--platform', 'linux/amd64',
     '--volume', resolve(input) + ':/input:ro', '--volume', resolve(output) + ':/output',
-    '--volume', 'dsh-package-linux-cache-v1:/cache', image]
+    '--volume', cacheVolume + ':/cache', image]
 }
 
 export async function buildInDocker(dir: string, config: PackConfig, root: string, log: LogFn,
-  diagnostic: LogFn, phase: LogFn, progress: Progress) {
+  diagnostic: LogFn, phase: LogFn) {
   await timed(log, '检查 Docker Linux 构建环境', () => ensureImage(log, diagnostic))
   const input = join(dir, 'input')
   const output = join(dir, 'output')
@@ -90,7 +91,6 @@ export async function buildInDocker(dir: string, config: PackConfig, root: strin
           const event = JSON.parse(text.slice(token.length))
           if (event.phase) phase(event.phase)
           if (event.message) log(event.message)
-          if (event.download) progress(event.download.received, event.download.total)
           return
         } catch { /* 非结构化输出保留到诊断日志 */ }
       }
@@ -98,7 +98,7 @@ export async function buildInDocker(dir: string, config: PackConfig, root: strin
     })
   } catch (error) {
     diagnostic(String(error))
-    throw new DockerError('方德容器构建失败，请检查 Docker 目录共享、网络和磁盘空间，详见 pack.log。')
+    throw new DockerError('方德打包失败，请检查网络、磁盘空间和输出目录权限，或点击「查看详细日志」。')
   }
   const name = installerName(config)
   const file = join(output, name)

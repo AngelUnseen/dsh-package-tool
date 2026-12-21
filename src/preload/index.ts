@@ -2,6 +2,8 @@ import { contextBridge, ipcRenderer } from 'electron'
 import type { PackConfig } from '../shared/types'
 
 contextBridge.exposeInMainWorld('packApi', {
+  cache: (selected: string[] = []) => ipcRenderer.invoke('cache:manage', selected),
+  openLog: () => ipcRenderer.invoke('log:open'),
   platform: process.platform,
   chooseOutputDir: () => ipcRenderer.invoke('dialog:choose-output-dir'),
   loadConfig: () => ipcRenderer.invoke('config:load'),

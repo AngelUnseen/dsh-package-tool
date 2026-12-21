@@ -182,7 +182,7 @@ export function restoreTree(dir: string, file: string) {
   return run(tarCommand(), ['-xf', file, '-C', dir], dir)
 }
 
-export async function prepareDependencies(dir: string, log: LogFn) {
+export async function prepareDependencies(dir: string, log: LogFn, onMiss?: () => void) {
   const node = (await readdir(join(dir, '_download'))).find(file => file.startsWith('node-v'))
   if (!node) throw new Error('缺失 Node.js 归档')
   const id = 'DSH 依赖:' + key('shortcuts-v1', process.platform, process.arch, DSH_REGISTRY,
@@ -191,6 +191,7 @@ export async function prepareDependencies(dir: string, log: LogFn) {
   const resources = join(dir, 'resources')
   let installed = false
   const archive = await cached(id, async file => {
+    onMiss?.()
     await timed(log, 'npm 安装依赖', () => installDsh(dir, log))
     installed = true
     await timed(log, '保存依赖', () => archiveTree(resources, file, 'node_modules'))
@@ -219,7 +220,10 @@ export async function prepareMaterials(dir: string, config: PackConfig, log: Log
         progress(all.reduce((sum, item) => sum + item[0], 0),
           all.length === 4 && all.every(item => item[1]) ? all.reduce((sum, item) => sum + item[1]!, 0) : undefined)
       }
-      const source = await cached(name + ':' + url, path => downloadFile(url, path, report, checksum), log, checksum)
+      const source = await cached(name + ':' + url, path => {
+        phase('download')
+        return downloadFile(url, path, report, checksum)
+      }, log, checksum)
       const dest = join(download, file)
       await copyFile(source, dest)
       const { size } = await stat(dest)
@@ -243,24 +247,16 @@ export async function prepareMaterials(dir: string, config: PackConfig, log: Log
   }
   phase('materials')
   // 等所有并行写入结束后才允许调用方删除工作目录。
-  const downloads = await Promise.allSettled([
-    get('Node.js', node, NODE_MIRROR + 'v' + config.nodePackages + '/' + node),
-    python(),
-    get('DSH', 'dsh.tgz', DSH_REGISTRY + '/' + DSH_PACKAGE + '/-/dsh-' + config.dshVersion + '.tgz'),
-    get('pnpm', 'pnpm.tgz', pnpmUrl(config.pnpmVersion))
-  ])
-  const paths = downloads.map(result => {
-    if (result.status === 'rejected') throw result.reason
-    return result.value
-  })
+  const nodeReady = get('Node.js', node, NODE_MIRROR + 'v' + config.nodePackages + '/' + node)
+    .then(path => timed(log, '解压 Node.js', () => extractNode(dir, path)))
+  const pythonReady = python().then(path => timed(log, '解压 Python', () => extractPython(py, dir, path)))
+  const dshReady = get('DSH', 'dsh.tgz', DSH_REGISTRY + '/' + DSH_PACKAGE + '/-/dsh-' + config.dshVersion + '.tgz')
+  const pnpmDownload = get('pnpm', 'pnpm.tgz', pnpmUrl(config.pnpmVersion))
+  // pnpm 会在 Node 的 bin 中写入启动脚本，需等待 Node 解压完毕。
+  const pnpmReady = Promise.all([nodeReady, pnpmDownload])
+    .then(() => timed(log, '解压 pnpm', () => extractPnpm(dir)))
+  const results = await Promise.allSettled([nodeReady, pythonReady, dshReady, pnpmDownload, pnpmReady])
+  for (const result of results) if (result.status === 'rejected') throw result.reason
   phase('extract-runtime')
-  const extracted = await Promise.allSettled([
-    (async () => {
-      await timed(log, '解压 Node.js', () => extractNode(dir, paths[0]))
-      await timed(log, '解压 pnpm', () => extractPnpm(dir))
-    })(),
-    timed(log, '解压 Python', () => extractPython(py, dir, paths[1]))
-  ])
-  for (const result of extracted) if (result.status === 'rejected') throw result.reason
   await writeRuntimeManifest(dir, config)
 }

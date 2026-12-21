@@ -91,10 +91,23 @@ test('本地小型归档首次解压和离线复用结果一致', async t => {
   const tar = join(root, 'fixture.tar')
   await materials.archiveTree(root, tar, ...files)
   const data = await fs.readFile(tar)
-  const fetch = t.mock.method(global, 'fetch', async () => new Response(data))
+  // 卡住 Python 下载，只有 Node.js 解压完成后才放行，防止退回全量下载屏障。
+  let releasePython
+  const waiting = new Promise(resolve => { releasePython = resolve })
+  const fetch = t.mock.method(global, 'fetch', async url => {
+    if (String(url).includes('python-')) {
+      await new Promise((resolve, reject) => {
+        const timeout = setTimeout(() => reject(Error('Node.js 解压未提前开始')), 5000)
+        waiting.then(() => { clearTimeout(timeout); resolve() })
+      })
+    }
+    return new Response(data)
+  })
   for (const pass of ['first', 'second']) {
     const dir = join(root, pass)
-    await materials.prepareMaterials(dir, DEFAULT_CONFIG, quiet, quiet)
+    await materials.prepareMaterials(dir, DEFAULT_CONFIG, message => {
+      if (message.startsWith('完成 解压 Node.js')) releasePython()
+    }, quiet)
     const deps = join(dir, 'resources/primary-runtime/dependencies')
     assert.equal(await fs.readFile(join(deps, 'node/bin/node.exe'), 'utf8'), 'node/node.exe')
     assert.match(await fs.readFile(join(deps, 'node/bin/pnpm.cmd'), 'utf8'), /pnpm.mjs/)
@@ -112,6 +125,8 @@ test('预构建命中后重新生成卸载清单，走正式 NSIS 并保存产�
   await fs.mkdir(join(dir, 'resources/primary-runtime'), { recursive: true })
   await materials.writeRuntimeManifest(dir, DEFAULT_CONFIG)
   await fs.writeFile(join(dir, 'app-config.json'), '{}')
+  await fs.writeFile(join(dir, 'plugin-targets.txt'), '')
+  const tools = t.mock.method(require('../src/main/pack/build-tools'), 'prepareBuildTools', async () => {})
   const app = join(root, 'app')
   await fs.mkdir(app)
   await fs.writeFile(join(app, 'sample.txt'), 'original')
@@ -132,7 +147,16 @@ test('预构建命中后重新生成卸载清单，走正式 NSIS 并保存产�
     return [target]
   } })
   const { buildInstaller } = require('../src/main/pack/builder')
-  const [output] = await buildInstaller(dir, { ...DEFAULT_CONFIG, productVersion: '1.0.0', outputDir: root })
+  const config = { ...DEFAULT_CONFIG, productVersion: '1.0.0', outputDir: root }
+  const [output] = await buildInstaller(dir, config)
+  assert.equal(await fs.readFile(output, 'utf8'), 'installer')
+  assert.equal(tools.mock.calls[0].arguments[1], false)
+  const [other] = await buildInstaller(dir, { ...config, outputDir: join(root, 'second') })
+  assert.equal(await fs.readFile(other, 'utf8'), 'installer')
+  assert.equal(tools.mock.callCount(), 1)
+  await fs.appendFile(join(dir, 'cleanup.cjs'), '// updated')
+  await buildInstaller(dir, config)
+  assert.equal(tools.mock.callCount(), 2)
   assert.equal(await fs.readFile(output, 'utf8'), 'installer')
 })
 
@@ -180,4 +204,62 @@ test('Windows 模板生成 Linux 安装脚本，保留鉴权和插件配置', as
   const actual = JSON.parse(await fs.readFile(join(dir, 'app-config.json'), 'utf8'))
   assert.equal(actual.pluginTargets, config.pluginTargets)
   assert.equal(actual.authBaseUrl, config.authBaseUrl)
+})
+
+test('方德压缩模式、安装脚本和依赖影响成品缓存，输出路径不影响', async t => {
+  const root = await fixture(t)
+  const { installerCacheId } = require('../src/main/pack/builder')
+  await fs.cp(join(__dirname, '../templates/app'), root, { recursive: true })
+  const config = { ...DEFAULT_CONFIG, packageType: 'fangde-deb' }
+  const id = (overrides = {}, app = 'app') => installerCacheId(root, { ...config, ...overrides }, app)
+  const base = await id()
+  assert.equal(await id({ outputDir: 'another' }), base)
+  assert.notEqual(await id({ compressionMode: 'fast' }), base)
+  assert.notEqual(await id({ authBaseUrl: 'https://example.test' }), base)
+  assert.notEqual(await id({}, 'updated'), base)
+  await fs.appendFile(join(root, 'deb-postinstall.sh'), '# updated')
+  assert.notEqual(await id(), base)
+})
+
+test('缓存按类别统计和清理，忽略未知选项并保留其他文件', async t => {
+  const { inventory } = require('../src/main/pack/cache-inventory')
+  const dir = await fixture(t)
+  const root = join(dir, 'cache')
+  const data = { 'Node.js': 'PKdata', 'DSH 依赖': 'node_modules/test', '最终安装包': '!<arch>\ninstaller' }
+  for (const [name, value] of Object.entries(data)) {
+    await cache.publish(name, file => fs.writeFile(file, value))
+  }
+  const output = join(root, 'saved.exe')
+  await fs.writeFile(output, 'MZ')
+  const inspect = async (...ids) => {
+    const report = await inventory(ids, false, root, dir)
+    assert.deepEqual(report.warnings, [])
+    return Object.fromEntries(report.items.map(item => [item.id, item.bytes]))
+  }
+  const before = await inspect()
+  assert.equal(before['local:materials'], 64 + data['Node.js'].length)
+  assert.equal(before['local:deps'], 64 + data['DSH 依赖'].length)
+  assert.equal(before['local:installer'], 64 + data['最终安装包'].length)
+  assert.deepEqual(await inspect(output, 'docker:installer', 'local:../'), before)
+  assert.deepEqual(await inspect('local:installer'), { ...before, 'local:installer': 0 })
+  assert.equal(await cache.lookup('最终安装包', quiet), undefined)
+  assert.ok(await cache.lookup('DSH 依赖', quiet))
+  assert.equal(await fs.readFile(output, 'utf8'), 'MZ')
+})
+
+test('界面动态合并并行下载，隐藏技术事件，忽略迟到的上阶段通知', () => {
+  const { packProgress } = require('../src/main/pack/progress')
+  const updates = []
+  const phase = packProgress(event => updates.push(event))
+  for (const event of ['docker', 'materials', 'download', 'download', 'extract-runtime', 'assemble',
+    'dependencies', 'install', 'electron', 'manifest', 'compress', 'compress', 'save']) phase(event)
+  assert.deepEqual(updates.map(event => event.stage), [0, 0, 1, 1, 1, 2, 2])
+  assert.equal(updates.filter(event => event.message.includes('下载')).length, 1)
+  assert.doesNotMatch(JSON.stringify(updates), /ASAR|npm|electron-builder|manifest/)
+  const late = []
+  const notify = packProgress(event => late.push(event))
+  for (const event of ['assemble', 'reuse', 'install', 'save']) notify(event)
+  assert.deepEqual(late.map(event => event.stage), [1, 2])
+  assert.equal(late[1].reused, true)
+  assert.match(late[1].message, /已有|相同/)
 })
