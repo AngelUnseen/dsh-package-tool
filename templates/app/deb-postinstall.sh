@@ -3,7 +3,6 @@ set -eu
 [[ $1 == configure ]] || exit 0
 dir='/opt/${sanitizedProductName}'
 exe="$dir/${executable}"
-update-alternatives --remove dsh-offline-app "$dir/dsh-offline-app"
 update-alternatives --install /usr/bin/deepseek-harness deepseek-harness "$exe" 100
 chmod 4755 "$dir/chrome-sandbox"
 if command -v update-mime-database >/dev/null; then update-mime-database /usr/share/mime || true; fi
@@ -22,7 +21,7 @@ fi
 entry=$(getent passwd "$user" || true)
 IFS=: read -r name _ uid _ _ home _ <<< "$entry"
 if [[ -z $name || $uid == 0 || ! -d $home ]]; then
-  echo '无法确认插件所属用户。请运行 sudo env DSH_INSTALL_USER="$(id -un)" dpkg --configure dsh-offline-app 重试。' >&2
+  echo '无法确认插件所属用户。请运行 sudo env DSH_INSTALL_USER="$(id -un)" dpkg --configure deepseek-harness 重试。' >&2
   exit 1
 fi
 echo "正在为 $name 安装 DeepSeek Harness 插件…"

@@ -13,7 +13,7 @@ for (const platform of ['win32', 'linux']) test(platform + ' 保留桌面布局�
   const styles = new Map()
   const root = { dataset: {}, style: { setProperty: styles.set.bind(styles) } }
   vm.runInNewContext(preload, {
-    require: () => ({ ipcRenderer: { on() {} } }),
+    require: () => ({ contextBridge: { exposeInMainWorld() {} }, ipcRenderer: { on() {} } }),
     process: { platform },
     document: { documentElement: root },
     window: { addEventListener() {} }
@@ -24,26 +24,247 @@ for (const platform of ['win32', 'linux']) test(platform + ' 保留桌面布局�
   assert.equal(styles.get('--dsh-windows-titlebar-height'), '40px')
 })
 
-test('仅在缺少原生桥时回退到 Web 快捷键，重复适配不改变结果', async t => {
+// 构造能跑完 DOMContentLoaded 回调的最小 DOM，验证窗口栏菜单结构与焦点/选区恢复。
+function captionEnv(platform) {
+  const invocations = []
+  const listeners = { document: {}, window: {} }
+  const styles = new Map()
+  const root = {
+    dataset: {}, style: { setProperty: styles.set.bind(styles) },
+    toggleAttribute(name, force) { if (force) this.dataset[name] = ''; else delete this.dataset[name] }
+  }
+  const makeButton = () => ({
+    attrs: {}, tabIndex: undefined,
+    setAttribute(k, v) { this.attrs[k] = v },
+    getAttribute(k) { return this.attrs[k] },
+    addEventListener() {}, focus() { env.document.activeElement = this },
+    getBoundingClientRect() { return { left: 10, bottom: 40 } },
+    click() { return this.onclick?.() }
+  })
+  const button1 = makeButton()
+  const button2 = makeButton()
+  const nav = { children: [button1, button2] }
+  const shadow = {
+    contains() { return false },
+    querySelector(sel) { return sel.includes('menubar') ? nav : null },
+    set innerHTML(html) { this.html = html }
+  }
+  class HTMLElement {}
+  let host
+  const env = {
+    HTMLElement,
+    document: {
+      documentElement: root, head: {}, body: { append() {} }, activeElement: null,
+      createElement(tag) {
+        const el = {
+          tag, style: { cssText: '' }, attachShadow() { return shadow },
+          getBoundingClientRect() { return { left: 10, bottom: 40 } },
+          getContext() {
+            return { clearRect() {}, fillRect() {}, set fillStyle(v) {}, getImageData() { return { data: [0, 0, 0, 0] } } }
+          }
+        }
+        if (tag === 'div' && !host) host = el
+        return el
+      },
+      addEventListener(type, fn) { listeners.document[type] = fn },
+      removeEventListener() {}, getSelection() { return null }
+    },
+    window: { addEventListener(type, fn) { listeners.window[type] = fn } },
+    require: () => ({
+      contextBridge: { exposeInMainWorld() {} },
+      ipcRenderer: {
+        on() {}, off() {}, invoke(...args) { invocations.push(args); return Promise.resolve() }, send() {}
+      }
+    }),
+    process: { platform },
+    HTMLInputElement: class HTMLInputElement extends HTMLElement {
+      constructor() { super(); this.selectionStart = 2; this.selectionEnd = 5; this.selectionDirection = 'forward'; this.isConnected = true }
+      focus() { env.document.activeElement = this }
+      setSelectionRange(start, end, direction) { this.restored = [start, end, direction] }
+      matches() { return false }
+    },
+    HTMLTextAreaElement: class HTMLTextAreaElement {},
+    MutationObserver: class { observe() {} disconnect() {} },
+    matchMedia: () => ({ matches: false, addEventListener() {} }),
+    requestAnimationFrame: fn => { fn(); return 1 }, cancelAnimationFrame() {},
+    getComputedStyle: () => ({ backgroundColor: '', color: '' })
+  }
+  vm.runInNewContext(preload, env)
+  listeners.window.DOMContentLoaded()
+  return { env, invocations, listeners, button1, button2, shadow, getHost: () => host }
+}
+
+test('窗口栏菜单对齐原生：两个 menuitem 与 menubar 语义', () => {
+  const { shadow, button1, button2 } = captionEnv('win32')
+  assert.match(shadow.html, /role="menubar" aria-label="应用菜单"/)
+  assert.equal((shadow.html.match(/role="menuitem"/g) || []).length, 2)
+  for (const button of [button1, button2]) {
+    assert.equal(button.attrs['aria-haspopup'], 'menu')
+    assert.equal(button.attrs['aria-expanded'], 'false')
+  }
+  assert.equal(button1.tabIndex, 0)
+  assert.equal(button2.tabIndex, -1)
+})
+
+test('两个按钮分别请求 app / edit 菜单并把位置交给主进程', async () => {
+  const { invocations, button1, button2 } = captionEnv('win32')
+  await button1.onclick()
+  await button2.onclick()
+  assert.deepEqual(invocations, [
+    ['caption:menu', 'app', 10, 40],
+    ['caption:menu', 'edit', 10, 40]
+  ])
+  assert.equal(button1.getAttribute('aria-expanded'), 'false')
+  assert.equal(button2.getAttribute('aria-expanded'), 'false')
+})
+
+test('弹菜单后恢复编辑器的焦点与选区，让真实按键落在原处', () => {
+  const { env, listeners, button1, getHost } = captionEnv('win32')
+  const input = new env.HTMLInputElement()
+  listeners.document.focusout({ composedPath: () => [input] })
+  // 弹原生菜单后焦点落在宿主容器上，此时点击按钮应先恢复编辑器。
+  env.document.activeElement = getHost()
+  button1.onclick()
+  assert.equal(env.document.activeElement, input)
+  assert.deepEqual(input.restored, [2, 5, 'forward'])
+})
+
+test('主进程菜单模板：应用含设置项，编辑发真实按键，设置走命令级桥', () => {
+  const main = readFileSync(require.resolve('../templates/app/main.js'), 'utf8')
+  assert.match(main, /关于 DeepSeek Harness/)
+  assert.match(main, /\{ label: '设置…', click: openSettings \}/, '设置项应走 Web 端 settings.open 命令')
+  assert.match(main, /开发者工具/, 'toggleDevTools 应保留')
+  assert.match(main, /\{ label: '退出', click: \(\) => app\.quit\(\) \}/)
+  assert.doesNotMatch(main, /label: '切换全屏'/)
+  assert.doesNotMatch(main, /label: '最小化'/)
+  // 设置项发命令级 menu input，不再依赖 web:linux 默认绑定（DSH 里缺失，方德会落空）。
+  assert.match(main, /kind: 'menu', commandId: 'settings\.open', revision/)
+  assert.match(main, /contents\.send\('dsh-desktop:shortcuts-input'/)
+  assert.match(main, /ipcMain\.handle\('dsh-desktop:shortcuts-get', shortcutsGet\)/)
+  // 真实偏好存储：revision 随快照变化，配置落 userData/keybindings.json。
+  assert.match(main, /createShortcutStore\(dataDir, process\.platform, publishShortcuts\)/)
+  assert.match(main, /shortcuts\.snapshot\.revision/)
+  // get 必须安装命令目录，否则 edit 永远 not-ready（原生协议的硬约束）。
+  assert.match(main, /shortcuts\.setDefinitions\(require\('\.\/shortcuts-protocol\.cjs'\)\.parseShortcutDefinitions\(definitions\)\)/)
+  // 菜单发命令前先把当前快照推给页面，避免 revision 落后导致命令被丢弃。
+  assert.match(main, /for \(const listener of shortcutListeners\.values\(\)\)[\s\S]*listener\(snapshot\)/)
+  for (const channel of ['shortcuts-edit', 'shortcuts-recording', 'shortcuts-close-window', 'shortcuts-subscribe']) {
+    assert.match(main, new RegExp("'dsh-desktop:" + channel + "'"))
+  }
+  for (const label of ['撤销', '重做', '剪切', '复制', '粘贴', '删除', '全选']) {
+    assert.match(main, new RegExp("editItem\\('" + label + "'"))
+  }
+  assert.match(main, /sendInputEvent\(\{ type: 'keyDown', keyCode, modifiers \}\)/)
+  assert.match(main, /sendInputEvent\(\{ type: 'keyUp', keyCode, modifiers \}\)/)
+  assert.doesNotMatch(main, /\{ label: '撤销', role: 'undo' \}/)
+})
+
+test('preload 暴露原生形状的 dshDesktop 快捷键桥', () => {
+  const exposed = []
+  const on = []
+  const invoked = []
+  const sent = []
+  const env = {
+    require: () => ({
+      contextBridge: { exposeInMainWorld: (name, api) => exposed.push([name, api]) },
+      ipcRenderer: {
+        on: ch => on.push(ch), off() {}, removeListener() {},
+        send: ch => sent.push(ch),
+        invoke: (ch, ...args) => { invoked.push([ch, ...args]); return Promise.resolve() }
+      }
+    }),
+    process: { platform: 'linux' },
+    document: { documentElement: null },
+    window: { addEventListener() {} },
+    MutationObserver: class { observe() {} disconnect() {} }
+  }
+  vm.runInNewContext(preload, env)
+  const [name, api] = exposed[0]
+  assert.equal(name, 'dshDesktop')
+  assert.equal(api.protocolVersion, 1)
+  for (const method of ['get', 'edit', 'recording', 'subscribe']) {
+    assert.equal(typeof api.shortcuts[method], 'function', 'shortcuts.' + method + ' 应为函数')
+  }
+  for (const method of ['subscribe', 'closeWindow']) {
+    assert.equal(typeof api.keyboard[method], 'function', 'keyboard.' + method + ' 应为函数')
+  }
+  api.keyboard.subscribe(() => {})
+  assert.ok(on.includes('dsh-desktop:shortcuts-input'))
+  api.shortcuts.get([])
+  assert.ok(invoked.some(([ch]) => ch === 'dsh-desktop:shortcuts-get'))
+  api.shortcuts.edit({ type: 'reset-all' }, 'rev-1')
+  assert.ok(invoked.some(([ch, edit, rev]) => ch === 'dsh-desktop:shortcuts-edit' && edit.type === 'reset-all' && rev === 'rev-1'))
+  api.shortcuts.recording(true)
+  assert.ok(invoked.some(([ch, active]) => ch === 'dsh-desktop:shortcuts-recording' && active === true))
+  api.keyboard.closeWindow('rev-2')
+  assert.ok(invoked.some(([ch, rev]) => ch === 'dsh-desktop:shortcuts-close-window' && rev === 'rev-2'))
+  const off = api.shortcuts.subscribe(() => {})
+  assert.ok(sent.includes('dsh-desktop:shortcuts-subscribe'))
+  assert.ok(on.includes('dsh-desktop:shortcuts-changed'))
+  assert.equal(typeof off, 'function')
+  off()
+})
+
+test('快捷键偏好存储：读默认、编辑落盘、revision 变化、stale 拒绝、冲突校验', async t => {
+  const dir = await fs.mkdtemp(join(tmpdir(), 'dsh-shortcut-store-'))
+  t.after(() => fs.rm(dir, { recursive: true, force: true }))
+  const { createShortcutStore } = require('../templates/app/shortcuts-store.cjs')
+  let published = 0
+  const store = createShortcutStore(dir, 'win32', () => published++)
+  const defs = [
+    { id: 'settings.open', defaults: { 'desktop:windows': { code: 'Comma', modifiers: ['control'] } } },
+    { id: 'page.close', defaults: { 'desktop:windows': { code: 'KeyW', modifiers: ['control'] } } }
+  ]
+  store.setDefinitions(defs)
+  const initial = await store.readCurrent()
+  assert.equal(initial.status, 'ready')
+  assert.equal(initial.usingDefaults, true)
+  assert.equal(typeof initial.revision, 'string')
+
+  const saved = await store.edit({ type: 'set', id: 'settings.open', binding: { code: 'KeyP', modifiers: ['control', 'shift'] } }, initial.revision)
+  assert.equal(saved.status, 'saved')
+  assert.notEqual(saved.snapshot.revision, initial.revision, 'revision 应随编辑变化')
+  assert.ok(saved.snapshot.sequence > initial.sequence)
+  assert.ok(published > 0, '接受快照后应发布给订阅者')
+  const file = join(dir, 'keybindings.json')
+  const raw = await fs.readFile(file, 'utf8')
+  assert.equal(JSON.parse(raw).profiles['desktop:windows']['settings.open'].code, 'KeyP')
+
+  const stale = await store.edit({ type: 'set', id: 'settings.open', binding: { code: 'KeyQ', modifiers: ['control'] } }, initial.revision)
+  assert.equal(stale.status, 'stale', '旧 revision 应被拒绝')
+
+  const current = await store.readCurrent()
+  const conflict = await store.edit({ type: 'set', id: 'page.close', binding: { code: 'KeyP', modifiers: ['control', 'shift'] } }, current.revision)
+  assert.equal(conflict.status, 'conflict')
+  assert.ok(conflict.conflicts.includes('settings.open'))
+
+  const reset = await store.edit({ type: 'reset-all' }, current.revision)
+  assert.equal(reset.status, 'saved')
+  assert.deepEqual(JSON.parse(await fs.readFile(file, 'utf8')).profiles['desktop:windows'], {})
+  store.dispose()
+})
+
+test('快捷键桥适配：平台检测保留、native 判断改 false，重复适配幂等', async t => {
   const dir = await fs.mkdtemp(join(tmpdir(), 'dsh-shortcuts-'))
   t.after(() => fs.rm(dir, { recursive: true, force: true }))
   const lib = join(dir, 'node_modules', '@deepseek-ai', 'dsh-client-shortcuts', 'lib')
   await fs.mkdir(lib, { recursive: true })
   const file = join(lib, 'client.js')
   await fs.writeFile(file, `
-    const desktop = document.documentElement.dataset.platform
+    const desktop = (window.dshDesktop?.keyboard === undefined ? undefined : document.documentElement.dataset.platform)
     if (desktop !== undefined && !window.dshDesktop?.keyboard)
       throw new Error('Desktop keyboard bridge unavailable')
+    if (false) installKeyboard(window, registry, fixed, keyboard!==void 0&&(this.platform===\`macos\`||this.platform===\`windows\`))
     desktop === undefined ? 'web' : 'desktop'
   `)
   await adaptShortcuts(dir, () => {})
   const code = await fs.readFile(file, 'utf8')
+  assert.match(code, /installKeyboard\(window, registry, fixed, false\)/, 'native 判断应改为 false')
   await adaptShortcuts(dir, () => {})
-  assert.equal(await fs.readFile(file, 'utf8'), code)
+  assert.equal(await fs.readFile(file, 'utf8'), code, '重复适配应幂等')
+  // 有桥走 desktop 分支，物理键 native 恒 false。
   for (const platform of ['linux', 'win32']) {
     const document = { documentElement: { dataset: { platform } } }
-    assert.equal(vm.runInNewContext(code, { document, window: {} }), 'web')
-    assert.equal(document.documentElement.dataset.platform, platform)
     const window = { dshDesktop: { keyboard: {} } }
     assert.equal(vm.runInNewContext(code, { document, window }), 'desktop')
   }

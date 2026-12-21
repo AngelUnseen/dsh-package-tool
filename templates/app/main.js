@@ -458,18 +458,105 @@ function attachWorkspaceCaption(win) {
     win.setTitleBarOverlay({ color, symbolColor })
     win.setBackgroundColor(color)
   }
+  // 编辑菜单按原生 desktop 机制：发真实按键给当前聚焦的输入框，而非绑定 Electron role。
+  // role 依赖应用菜单的焦点/内部命令，工作台 Web 应用里的 contenteditable 输入框收不到。
+  // 键盘焦点由 preload 在弹菜单前记住、关闭后恢复，这里只负责把按键送到渲染进程。
+  const sendEditingKey = (keyCode, modifiers) => {
+    if (win.isDestroyed()) return
+    contents.focus()
+    contents.sendInputEvent({ type: 'keyDown', keyCode, modifiers })
+    contents.sendInputEvent({ type: 'keyUp', keyCode, modifiers })
+  }
+  const editItem = (label, accelerator, keyCode, modifiers) => ({
+    label, accelerator, click: () => sendEditingKey(keyCode, modifiers)
+  })
+  const showAbout = () => {
+    require('electron').dialog.showMessageBox(win, {
+      type: 'info', title: '关于 DeepSeek Harness',
+      message: 'DeepSeek Harness', detail: `版本 ${config.productVersion || app.getVersion()}`,
+      buttons: ['确定'], cancelId: 0, noLink: true
+    }).catch(log)
+  }
+  // 快捷键桥：工作台 Web 端以 desktop 分支运行，通过 dshDesktop.shortcuts 读写真实偏好，
+  // 通过 dshDesktop.keyboard.subscribe 收菜单命令。配置持久化到 userData/keybindings.json
+  // （与原生 desktop 同路径、同协议），revision 随每次接受快照变化，菜单发命令时取当前 revision。
+  const shortcutListeners = new Map()
+  const publishShortcuts = snapshot => {
+    if (win.isDestroyed()) return
+    for (const listener of shortcutListeners.values()) {
+      try { listener(snapshot) } catch (error) { log('快捷键订阅回调失败：' + error.message) }
+    }
+  }
+  const shortcuts = require('./shortcuts-store.cjs').createShortcutStore(dataDir, process.platform, publishShortcuts)
+  const shortcutsGet = (event, definitions) => {
+    if (event.sender !== contents) return null
+    // 原生协议在 get 时安装命令目录：edit 需要它做冲突校验，publish 需要它算菜单绑定。
+    // 目录来自受信任的工作台页面，仍按原生规则校验（重复 ID、保留键、冲突默认）。
+    shortcuts.setDefinitions(require('./shortcuts-protocol.cjs').parseShortcutDefinitions(definitions))
+    return shortcuts.readCurrent()
+  }
+  const shortcutsEdit = (event, edit, expectedRevision) => {
+    if (event.sender !== contents) return null
+    return shortcuts.edit(edit, expectedRevision)
+  }
+  const shortcutsRecording = (event, active) => {
+    if (event.sender !== contents || typeof active !== 'boolean') return
+    contents.setIgnoreMenuShortcuts(active)
+  }
+  const shortcutsCloseWindow = (event, expected) => {
+    if (event.sender !== contents || expected !== shortcuts.snapshot.revision) return
+    if (shortcuts.snapshot.status !== 'ready' || win.isDestroyed()) return
+    win.close()
+  }
+  // 每个渲染进程只需一个转发器：把发布快照推给页面。订阅/取消由 preload 侧本地维护监听器。
+  const shortcutsSubscribe = event => {
+    if (event.sender !== contents) return
+    if (shortcutListeners.has(contents)) return
+    const listener = snapshot => {
+      if (!contents.isDestroyed() && contents.getURL().startsWith(webUrl)) {
+        contents.send('dsh-desktop:shortcuts-changed', snapshot)
+      }
+    }
+    shortcutListeners.set(contents, listener)
+  }
+  // 设置面板由工作台 Web 应用实现，以命令 settings.open 暴露。发命令级菜单输入而非按键，
+  // 避免依赖 web:linux 默认绑定（该绑定在 DSH 里缺失，方德上按键方案会落空）。
+  // revision 取当前快照，用户改过 settings.open 绑定也不影响菜单命令。
+  const openSettings = () => {
+    if (win.isDestroyed()) return
+    const snapshot = shortcuts.snapshot
+    if (snapshot.status !== 'ready' || typeof snapshot.revision !== 'string') return
+    // 先把当前快照推给页面，确保它 configure 到本 revision，再发命令（同一 webContents 的 send 保序）。
+    // 这样即使菜单点击紧跟在改键之后，页面也不会因为 revision 落后而丢弃命令。
+    for (const listener of shortcutListeners.values()) {
+      try { listener(snapshot) } catch (error) { log('快捷键订阅回调失败：' + error.message) }
+    }
+    contents.send('dsh-desktop:shortcuts-input', {
+      kind: 'menu', commandId: 'settings.open', revision: snapshot.revision
+    })
+  }
   const popup = async (event, name, x, y) => {
     if (!trusted(event) || !['app', 'edit'].includes(name) || ![x, y].every(Number.isFinite)) return
+    // 应用菜单：原生有关于/设置/检查更新/管理 dsh 命令/开发者工具/退出；
+    // 离线打包壳没有更新服务与命令管理器，只保留能落地的四项。
     const items = name === 'app' ? [
-      { label: '切换全屏', role: 'togglefullscreen' },
-      { label: '最小化', role: 'minimize' },
+      { label: '关于 DeepSeek Harness', click: showAbout },
       { type: 'separator' },
-      { label: '退出 DeepSeek Harness', click: () => app.quit() }
+      { label: '设置…', click: openSettings },
+      { type: 'separator' },
+      { label: '开发者工具', role: 'toggleDevTools' },
+      { type: 'separator' },
+      { label: '退出', click: () => app.quit() }
     ] : [
-      { label: '撤销', role: 'undo' }, { label: '重做', role: 'redo' },
+      editItem('撤销', 'Ctrl+Z', 'Z', ['control']),
+      editItem('重做', 'Ctrl+Y', 'Y', ['control']),
       { type: 'separator' },
-      { label: '剪切', role: 'cut' }, { label: '复制', role: 'copy' },
-      { label: '粘贴', role: 'paste' }, { label: '全选', role: 'selectAll' }
+      editItem('剪切', 'Ctrl+X', 'X', ['control']),
+      editItem('复制', 'Ctrl+C', 'C', ['control']),
+      editItem('粘贴', 'Ctrl+V', 'V', ['control']),
+      editItem('删除', 'Delete', 'Delete', []),
+      { type: 'separator' },
+      editItem('全选', 'Ctrl+A', 'A', ['control'])
     ]
     const menu = Menu.buildFromTemplate(items)
     const scale = contents.getZoomFactor()
@@ -479,6 +566,11 @@ function attachWorkspaceCaption(win) {
   }
   ipcMain.on('caption:palette', palette)
   ipcMain.handle('caption:menu', popup)
+  ipcMain.handle('dsh-desktop:shortcuts-get', shortcutsGet)
+  ipcMain.handle('dsh-desktop:shortcuts-edit', shortcutsEdit)
+  ipcMain.handle('dsh-desktop:shortcuts-recording', shortcutsRecording)
+  ipcMain.handle('dsh-desktop:shortcuts-close-window', shortcutsCloseWindow)
+  ipcMain.on('dsh-desktop:shortcuts-subscribe', shortcutsSubscribe)
   const sync = () => contents.send('caption:fullscreen', win.isFullScreen())
   win.on('enter-full-screen', sync)
   win.on('leave-full-screen', sync)
@@ -486,6 +578,13 @@ function attachWorkspaceCaption(win) {
   win.once('closed', () => {
     ipcMain.removeListener('caption:palette', palette)
     ipcMain.removeHandler('caption:menu')
+    ipcMain.removeHandler('dsh-desktop:shortcuts-get')
+    ipcMain.removeHandler('dsh-desktop:shortcuts-edit')
+    ipcMain.removeHandler('dsh-desktop:shortcuts-recording')
+    ipcMain.removeHandler('dsh-desktop:shortcuts-close-window')
+    ipcMain.removeListener('dsh-desktop:shortcuts-subscribe', shortcutsSubscribe)
+    shortcuts.dispose?.()
+    shortcutListeners.clear()
   })
 }
 

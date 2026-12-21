@@ -11,7 +11,7 @@ deb=$(realpath "$2")
 sha256sum "$deb"
 dpkg-deb -f "$deb" Package Version Architecture Depends
 pkg=$(dpkg-deb -f "$deb" Package)
-[[ $pkg == dsh-offline-app && $(dpkg-deb -f "$deb" Architecture) == amd64 ]]
+[[ $pkg == deepseek-harness && $(dpkg-deb -f "$deb" Architecture) == amd64 ]]
 if dpkg-query -W "$pkg" &>/dev/null; then
   echo "Use a clean test machine" >&2
   exit 1
