@@ -135,3 +135,49 @@ test('预构建命中后重新生成卸载清单，走正式 NSIS 并保存产�
   const [output] = await buildInstaller(dir, { ...DEFAULT_CONFIG, productVersion: '1.0.0', outputDir: root })
   assert.equal(await fs.readFile(output, 'utf8'), 'installer')
 })
+
+const docker = require('../src/main/pack/docker')
+
+test('只有 Windows 构建方德包进入 Docker，路径按独立参数传递', () => {
+  assert.equal(docker.useDocker('fangde-deb', 'win32'), true)
+  assert.equal(docker.useDocker('windows-exe', 'win32'), false)
+  assert.equal(docker.useDocker('fangde-deb', 'linux'), false)
+  const args = docker.containerArgs('input & test', '中文 输出')
+  assert.ok(args.some(arg => arg.endsWith('input & test:/input:ro')))
+  assert.ok(args.some(arg => arg.endsWith('中文 输出:/output')))
+  assert.ok(args.includes('linux/amd64'))
+  assert.ok(args.includes('--rm'))
+})
+
+test('Docker 不可用、容器模式不符与镜像首次创建、复用', async () => {
+  const ensure = run => docker.ensureImage(quiet, quiet, run)
+  await assert.rejects(ensure(async () => { throw Error() }), /启动 Docker Desktop/)
+  await assert.rejects(ensure(async (_, line) => line('windows')), /Linux 容器/)
+  let builds = 0
+  const run = async (args, line, stdin) => {
+    if (args[0] === 'info') line('linux')
+    if (args[0] === 'image' && !builds) throw Error()
+    if (args[0] === 'build') {
+      assert.match(stdin, /electron-builder@24.13.3/)
+      assert.equal(args.at(-1), '-')
+      builds++
+    }
+  }
+  await ensure(run)
+  await ensure(run)
+  assert.equal(builds, 1)
+})
+
+test('Windows 模板生成 Linux 安装脚本，保留鉴权和插件配置', async t => {
+  const dir = await fixture(t)
+  const { assembleApp } = require('../src/main/pack/assemble')
+  const config = { ...DEFAULT_CONFIG, packageType: 'fangde-deb', pluginTargets: 'test-one', productVersion: '1.0.1' }
+  await assembleApp(dir, config, quiet, join(__dirname, '..'))
+  for (const name of ['deb-preinstall.sh', 'deb-postinstall.sh']) {
+    const script = await fs.readFile(join(dir, name), 'utf8')
+    assert.doesNotMatch(script, /\r|__HAS_PLUGINS__/)
+  }
+  const actual = JSON.parse(await fs.readFile(join(dir, 'app-config.json'), 'utf8'))
+  assert.equal(actual.pluginTargets, config.pluginTargets)
+  assert.equal(actual.authBaseUrl, config.authBaseUrl)
+})

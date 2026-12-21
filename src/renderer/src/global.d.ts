@@ -3,6 +3,7 @@ import type { PackConfig, PackProgress } from '../../shared/types'
 declare global {
   interface Window {
     packApi: {
+      platform: string
       chooseOutputDir: () => Promise<string | null>
       loadConfig: () => Promise<PackConfig | null>
       saveConfig: (config: PackConfig) => Promise<boolean>

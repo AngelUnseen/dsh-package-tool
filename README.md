@@ -71,8 +71,17 @@ templates/app/   生成的应用模板：鉴权门 + dsh web 预热 + 插件挂�
 
 ### P2 实现说明
 
-- 在目标系统上构建 x64 包。DSH 主包、Node.js、pnpm 从 npmmirror 下载，pnpm 需提供 `bin/pnpm.mjs`。Windows 使用 [Python 官方嵌入包](https://www.python.org/ftp/python/3.13.8/)，不含 pip 和第三方库。Linux 从 uv 发行清单获取对应的 python-build-standalone 并校验 SHA-256。
-- DSH 主包、Node.js、pnpm、Python 全部下载完成后，依次解压 Node.js、pnpm、Python。下载节点按响应流的实际字节数更新，每 MB 按 1,000,000 字节计算。DSH 下载量只统计主包，生成安装包时由随包 Node.js 执行 npm 安装依赖。生成应用使用 Electron 44.11.5，支持 DSH 菜单所需的 CSS 锚点定位。
+- Windows EXE 在 Windows 本机构建。方德 DEB 可在 Linux 本机或 Windows 的 Docker Desktop 中构建。DSH 主包、Node.js、pnpm 从 npmmirror 下载，pnpm 需提供 `bin/pnpm.mjs`。Windows 使用 [Python 官方嵌入包](https://www.python.org/ftp/python/3.13.8/)，不含 pip 和第三方库。Linux 从 uv 发行清单获取对应的 python-build-standalone 并校验 SHA-256。
+- DSH 主包、Node.js、pnpm、Python 全部下载完成后，并行解压 Python 和 Node.js，待 Node.js 就绪后解压 pnpm。下载节点按响应流的实际字节数更新，每 MB 按 1,000,000 字节计算。DSH 下载量只统计主包，生成安装包时由随包 Node.js 执行 npm 安装依赖。生成应用使用 Electron 44.11.5，支持 DSH 菜单所需的 CSS 锚点定位。
+
+### Windows 制作方德 DEB
+
+1. 启动 Docker Desktop 并使用本机 Linux 容器引擎，确保 docker.exe 在 PATH 中。
+2. 在 Windows 打包工具选择「方德 安装包」，填写版本、鉴权、插件与输出目录，按正常流程开始打包。无需安装独立 WSL 发行版。
+3. 首次构建会使用官方 node:24-bookworm 和 npm 镜像生成本地构建镜像。需要 Docker Hub、npmmirror 和 GitHub 网络访问。后续使用同一镜像及 dsh-package-linux-cache-v1 缓存卷。
+4. 配置、模板和构建代码通过单次任务的只读目录传入，容器在 Linux 文件系统中组装和压缩。输出目录需允许 Docker Desktop 文件共享。dpkg-deb 校验 amd64 架构后才发布到所选 Windows 目录。
+
+容器退出后自动移除。Windows EXE 和 Linux 本机打包不需要 Docker。构建失败可查打包工具用户数据目录的 pack.log。
 
 ### 方德 DEB 安装
 

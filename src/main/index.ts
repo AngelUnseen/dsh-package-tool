@@ -7,6 +7,7 @@ import { AUTH_METHODS, NODE_MIN_VERSION, VERSION_RE, validAuthBaseUrl, validProf
 import { prepareMaterials } from './pack/materials'
 import { timed } from './pack/cache'
 import { assembleApp } from './pack/assemble'
+import { buildInDocker, DockerError, useDocker } from './pack/docker'
 import { runBuilder } from './pack/run-builder'
 import { appendFileSync } from 'node:fs'
 
@@ -78,8 +79,8 @@ function validate(config: PackConfig): string | null {
   if (!config.nodePackages.trim()) return '请填写 Node.js 版本'
   if (!atLeastVersion(config.nodePackages, NODE_MIN_VERSION)) return `Node.js 版本需 ≥ ${NODE_MIN_VERSION}`
   if (![config.dshVersion, config.nodePackages, config.pnpmVersion, config.pythonVersion].every(v => VERSION_RE.test(v))) return '请填写有效的版本号'
-  if ((config.packageType === 'windows-exe' ? 'win32' : 'linux') !== process.platform) {
-    return config.packageType === 'windows-exe' ? '请在 Windows 上制作 Windows 安装包。' : '请在 Linux 上制作方德桌面安装包。'
+  if (!useDocker(config.packageType) && (config.packageType === 'windows-exe' ? 'win32' : 'linux') !== process.platform) {
+    return config.packageType === 'windows-exe' ? '请在 Windows 上制作 Windows 安装包。' : '请在 Linux 或装有 Docker Desktop 的 Windows 上制作方德安装包。'
   }
   if (!config.outputDir.trim()) return '请选择输出目录'
   if (!validAuthBaseUrl(config.authBaseUrl)) return '请填写有效的 HTTP(S) 鉴权地址'
@@ -89,6 +90,7 @@ function validate(config: PackConfig): string | null {
 function failureMessage(error: unknown, step: string): string {
   const detail = error instanceof Error ? error.message : String(error)
   diagnostic(step + '：' + detail)
+  if (error instanceof DockerError) return error.message
   if (/ENOSPC|no space left/i.test(detail)) return '磁盘空间不足，请清理空间后重试。'
   if (/EACCES|EPERM|EBUSY|access is denied/i.test(detail)) return '无法写入文件，请关闭占用文件的程序，并检查目录权限。'
   if (/fetch failed|ETIMEDOUT|ECONN|ENOTFOUND|EAI_AGAIN/i.test(detail)) return '无法连接下载服务，请检查网络后重试。'
@@ -99,7 +101,11 @@ function failureMessage(error: unknown, step: string): string {
 async function runPack(config: PackConfig) {
   const started = performance.now()
   await mkdir(config.outputDir, { recursive: true })
-  const stagingDir = await mkdtemp(join(config.outputDir, '.dsh-')).catch(() => mkdtemp(join(tmpdir(), 'dsh-pack-')))
+  const docker = useDocker(config.packageType)
+  const stagingDir = await mkdtemp(join(config.outputDir, '.dsh-')).catch(error => {
+    if (docker) throw error
+    return mkdtemp(join(tmpdir(), 'dsh-pack-'))
+  })
   const stages: Record<string, number> = {
     materials: 5, 'extract-runtime': 25, assemble: 35, dependencies: 40, electron: 55,
     manifest: 70, compress: 75, save: 95, finish: 98
@@ -112,12 +118,18 @@ async function runPack(config: PackConfig) {
   const setPhase = (name: string) => { phase = name }
   let outputs: string[] | undefined
   try {
-    await prepareMaterials(stagingDir, config, log, setPhase, (received, total) =>
-      emit({ phase, percent: stages[phase], level: 'info', message: '', download: { received, total } }))
-    phase = 'assemble'
-    await timed(log, '组装应用模板', () => assembleApp(stagingDir, config, log))
-    phase = 'dependencies'
-    outputs = await timed(log, '安装包构建进程', () => runBuilder(stagingDir, config, log, diagnostic, setPhase))
+    const progress = (received: number, total?: number) =>
+      emit({ phase, percent: stages[phase], level: 'info', message: '', download: { received, total } })
+    if (docker) {
+      outputs = await timed(log, 'Docker 方德打包', () =>
+        buildInDocker(stagingDir, config, app.getAppPath(), log, diagnostic, setPhase, progress))
+    } else {
+      await prepareMaterials(stagingDir, config, log, setPhase, progress)
+      phase = 'assemble'
+      await timed(log, '组装应用模板', () => assembleApp(stagingDir, config, log, app.getAppPath()))
+      phase = 'dependencies'
+      outputs = await timed(log, '安装包构建进程', () => runBuilder(stagingDir, config, log, diagnostic, setPhase))
+    }
   } catch (error) {
     return { ok: false, error: failureMessage(error, '打包') }
   } finally {

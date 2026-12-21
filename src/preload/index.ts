@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from 'electron'
 import type { PackConfig } from '../shared/types'
 
 contextBridge.exposeInMainWorld('packApi', {
+  platform: process.platform,
   chooseOutputDir: () => ipcRenderer.invoke('dialog:choose-output-dir'),
   loadConfig: () => ipcRenderer.invoke('config:load'),
   saveConfig: (config: PackConfig) => ipcRenderer.invoke('config:save', config),

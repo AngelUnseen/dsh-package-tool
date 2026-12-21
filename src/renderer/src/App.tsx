@@ -504,7 +504,7 @@ export default function App() {
                         }}
                       >
                         <div className="tc-icon">{card.icon}</div>
-                        <div><strong>{card.title}</strong><div className="tc-sub">{card.sub}</div></div>
+                        <div><strong>{card.title}</strong><div className="tc-sub">{card.sub}{card.value === 'fangde-deb' && window.packApi.platform === 'win32' ? ' · Docker' : ''}</div></div>
                         <span className="tc-check"><IconCheck /></span>
                       </div>
                     )

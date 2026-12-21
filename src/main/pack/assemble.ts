@@ -1,4 +1,3 @@
-import { app } from 'electron'
 import { cp, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { PackConfig } from '../../shared/types'
@@ -6,7 +5,7 @@ import { DSH_WEB_HOST, DSH_WEB_PORT, getAuthMethod } from '../../shared/constant
 import type { LogFn } from './materials'
 
 /** 把生成应用的模板复制到 staging，并注入配置与产物元信息 */
-export async function assembleApp(stagingDir: string, config: PackConfig, log?: LogFn, root = app.getAppPath()): Promise<void> {
+export async function assembleApp(stagingDir: string, config: PackConfig, log: LogFn, root: string): Promise<void> {
   const templateDir = join(root, 'templates', 'app')
   log?.('正在配置鉴权方式和插件…')
   await cp(templateDir, stagingDir, { recursive: true })
@@ -56,9 +55,11 @@ export async function assembleApp(stagingDir: string, config: PackConfig, log?: 
     .map(item => item.trim())
     .filter(item => item && !item.startsWith('--'))
   if (config.packageType === 'fangde-deb') {
-    const script = join(stagingDir, 'deb-postinstall.sh')
-    const template = await readFile(script, 'utf8')
-    await writeFile(script, template.replace('__HAS_PLUGINS__', plugins.length ? 'yes' : 'no'))
+    for (const name of ['deb-preinstall.sh', 'deb-postinstall.sh']) {
+      const script = join(stagingDir, name)
+      const template = (await readFile(script, 'utf8')).replaceAll('\r\n', '\n')
+      await writeFile(script, template.replace('__HAS_PLUGINS__', plugins.length ? 'yes' : 'no'))
+    }
   } else {
     await writeFile(join(stagingDir, 'plugin-targets.txt'), plugins.join('\r\n'), 'utf16le')
   }

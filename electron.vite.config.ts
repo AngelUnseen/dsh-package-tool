@@ -5,7 +5,11 @@ export default defineConfig({
   main: {
     build: {
       rollupOptions: {
-        input: { index: 'src/main/index.ts', 'builder-worker': 'src/main/pack/builder-worker.ts' }
+        input: {
+          index: 'src/main/index.ts',
+          'builder-worker': 'src/main/pack/builder-worker.ts',
+          'docker-worker': 'src/main/pack/docker-worker.ts'
+        }
       }
     },
     plugins: [externalizeDepsPlugin()]
