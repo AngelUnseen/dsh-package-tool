@@ -2,6 +2,12 @@ import { useRef } from 'react'
 
 const releases = [
   {
+    version: '0.3.0',
+    新增: '在 Windows 上可通过 Docker Desktop 制作方德桌面安装包。打包日志显示各阶段耗时和总耗时。',
+    优化: '并行下载物料，复用已校验的下载文件和 DSH 依赖。构建输入一致时可复用未签名的 Windows 应用。',
+    修复: '生成方德安装包时统一使用 Linux 换行符，避免 Windows 下的安装脚本因换行格式无法执行。'
+  },
+  {
     version: '0.2.1',
     新增: '打包工具提供 Windows x64 免安装版，双击即可运行。',
     优化: '工作台缺少原生键盘接口时，自动使用网页版快捷键。',
