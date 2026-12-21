@@ -57,7 +57,7 @@ test('预构建应用只在模板、配置、物料与依赖一致时复用', as
   const first = await id()
   assert.equal(await id(), first)
   assert.notEqual(await snapshotId(dir, 'new'), first)
-  for (const file of ['app-config.json', 'main.js', '_download/dsh.tgz']) {
+  for (const file of ['app-config.json', 'main.js', 'workspace-picker.cjs', '_download/dsh.tgz']) {
     const before = await id()
     await fs.appendFile(join(dir, file), 'changed')
     assert.notEqual(await id(), before)
@@ -197,7 +197,7 @@ test('Windows 模板生成 Linux 安装脚本，保留鉴权和插件配置', as
   const { assembleApp } = require('../src/main/pack/assemble')
   const config = { ...DEFAULT_CONFIG, packageType: 'fangde-deb', pluginTargets: 'test-one', productVersion: '1.0.1' }
   await assembleApp(dir, config, quiet, join(__dirname, '..'))
-  for (const name of ['deb-preinstall.sh', 'deb-postinstall.sh']) {
+  for (const name of ['deb-preinstall.sh', 'deb-postinstall.sh', 'deb-postremove.sh']) {
     const script = await fs.readFile(join(dir, name), 'utf8')
     assert.doesNotMatch(script, /\r|__HAS_PLUGINS__/)
   }

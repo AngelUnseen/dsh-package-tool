@@ -56,7 +56,10 @@ export async function buildInstaller(
     const archive = snapshot && await lookup(snapshot, log)
     const prepackaged = archive ? join(workOutput, 'win-unpacked') : undefined
     startTools(!archive)
-    if (!archive) await dependencies.restore()
+    if (!archive) {
+      await dependencies.restore()
+      if (isWindows) await adaptWorkspacePicker(stagingDir, log)
+    }
     phase('electron')
     log('正在准备 Electron 应用…')
     if (archive && prepackaged) {
@@ -87,7 +90,7 @@ export async function buildInstaller(
         defaultArch: 'x64',
         directories: { output: workOutput },
         files: [
-          'main.js', 'runtime.cjs', 'index.html', 'login.html', 'login-preload.js', 'workspace-preload.js', 'icon.png', 'app-config.json',
+          'main.js', 'runtime.cjs', 'workspace-picker.cjs', 'password-store.cjs', 'index.html', 'login.html', 'login-preload.js', 'workspace-preload.js', 'icon.png', 'app-config.json',
           {
             from: 'resources/node_modules',
             to: 'dsh/node_modules',
@@ -104,11 +107,14 @@ export async function buildInstaller(
           '**/*.{node,dll,exe,so,so.*,dylib}'
         ],
         npmRebuild: false,
-        extraResources: ['icon.png', 'tray.ico', 'icon.ico'],
+        // extraResources 会从 app.asar 排除同名文件，登录页需要同目录的 icon.png。
+        extraResources: ['tray.ico', 'icon.ico'],
         afterPack: async ({ appOutDir }) => {
           report('Electron 准备及 ASAR 归档')
           appDir = appOutDir
           const root = join(appOutDir, 'resources')
+          // Linux 窗口和托盘仍从 resources 读取 PNG。
+          if (!isWindows) await copyFile(join(stagingDir, 'icon.png'), join(root, 'icon.png'))
           const runtime = join(root, 'runtime')
           await mkdir(join(runtime, 'cli'), { recursive: true })
           await mkdir(join(runtime, 'bin'), { recursive: true })
@@ -130,11 +136,17 @@ export async function buildInstaller(
           log('正在压缩应用文件…')
         },
         win: isWindows ? { target: ['nsis'], icon, signAndEditExecutable: signing } : undefined,
-        linux: isWindows ? undefined : { target: ['deb'] },
+        linux: isWindows ? undefined : {
+          target: ['deb'],
+          executableName: 'DeepSeek Harness',
+          icon: join(stagingDir, 'icon.png'),
+          desktop: { Icon: '/opt/DeepSeek Harness/resources/icon.png' }
+        },
         deb: isWindows ? undefined : {
           compression: fast ? 'gz' : 'xz',
           maintainer: 'AngelUnseen <AngelUnseen@users.noreply.github.com>',
           afterInstall: join(stagingDir, 'deb-postinstall.sh'),
+          afterRemove: join(stagingDir, 'deb-postremove.sh'),
           fpm: ['--before-install', join(stagingDir, 'deb-preinstall.sh')]
         },
         nsis: {
@@ -219,11 +231,28 @@ async function writeManifest(root: string, stagingDir: string) {
   await writeFile(join(stagingDir, 'installed-files.txt'), [...files, ...dirs, ''].join('\r\n'), 'utf16le')
 }
 
+// 只改暂存副本，已有的依赖缓存也能使用桌面选择器。
+export async function adaptWorkspacePicker(dir: string, log: LogFn) {
+  const file = join(dir, 'resources/node_modules/@deepseek-ai/dsh-host-directory-picker-native/lib/index.js')
+  const source = await readFile(file, 'utf8').catch(error => {
+    if (error.code === 'ENOENT') return ''
+    throw error
+  })
+  const marker = 'internals.pickWin32Dialog ?? pickWin32Directory'
+  if (!source || source.includes('process.dshPickDirectory')) return
+  if (source.split(marker).length !== 2) {
+    log('未识别 DSH 目录选择器，保留原生实现')
+    return
+  }
+  await writeFile(file, source.replace(marker, 'internals.pickWin32Dialog ?? process.dshPickDirectory ?? pickWin32Directory'))
+  log('Windows 工作区使用 Electron 目录选择器')
+}
+
 // 归档规则、Electron 版本或运行时加工逻辑改变时同步更新版本。
 export async function snapshotId(dir: string, dependencies: string, windows = true) {
   const inputs = [
-    'package.json', 'main.js', 'runtime.cjs', 'index.html', 'login.html', 'login-preload.js',
-    'workspace-preload.js', 'icon.png', 'icon.ico', 'tray.ico', 'app-config.json', 'plugin-launcher.js',
+    'package.json', 'main.js', 'runtime.cjs', 'workspace-picker.cjs', 'index.html', 'login.html', 'login-preload.js',
+    'workspace-preload.js', 'password-store.cjs', 'icon.png', 'icon.ico', 'tray.ico', 'app-config.json', 'plugin-launcher.js',
     'resources/primary-runtime/runtime.json',
     ...(await readdir(join(dir, '_download'))).sort().map(file => '_download/' + file)
   ]
@@ -231,7 +260,7 @@ export async function snapshotId(dir: string, dependencies: string, windows = tr
   for (const file of inputs) hashes.push(await digest(join(dir, file)))
   const platform = windows ? 'win' : 'linux'
   const prefix = windows ? 'Windows 预构建应用:' : '方德应用:'
-  return prefix + key(electronVersion + '-' + platform + '-x64-v1', dependencies, inputs, hashes)
+  return prefix + key(electronVersion + '-' + platform + '-x64-v2', dependencies, inputs, hashes)
 }
 
 async function saveInstaller(source: string, target: string, cached: boolean) {
@@ -255,7 +284,7 @@ async function saveInstaller(source: string, target: string, cached: boolean) {
 export async function installerCacheId(dir: string, config: PackConfig, appKey: string) {
   const scripts = config.packageType === 'windows-exe'
     ? ['offline.nsi', 'cleanup.cjs', 'plugin-targets.txt']
-    : ['deb-preinstall.sh', 'deb-postinstall.sh']
+    : ['deb-preinstall.sh', 'deb-postinstall.sh', 'deb-postremove.sh']
   const hashes = await Promise.all(scripts.map(file => digest(join(dir, file))))
   const inputs = Object.entries(config).filter(([name]) => name !== 'outputDir').sort()
   return '最终安装包:' + key('installer-v1', appKey, inputs, hashes,

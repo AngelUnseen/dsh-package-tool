@@ -59,10 +59,16 @@ const loginFile = path.join(__dirname, 'login.html')
 const loginUrl = require('node:url').pathToFileURL(loginFile).href
 // 凭据文件放在本应用私有 userData 下，不与共享 DSH_HOME 混放。
 const credentialsFile = path.join(dataDir, 'credentials.json')
+const passwordStore = require('./password-store.cjs')({
+  safeStorage, platform: process.platform,
+  keyDir: path.join(process.env.XDG_DATA_HOME || path.join(app.getPath('home'), '.local', 'share'), 'dsh-offline', 'keys'),
+  scope: [config.profile, authConfig.baseUrl]
+})
 let webChild = null
 let stopping = false
 let webError = ''
 let workspaceUrl = ''
+let loginError = ''
 const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms))
 
 function log(text) {
@@ -71,21 +77,31 @@ function log(text) {
   } catch { /* 日志写入失败不影响启动 */ }
 }
 
-async function showStatus(message, error = false, retry = false) {
+async function showStatus(message, error = false) {
   if (!gate || stopping) return
   await gate.loadFile(statusFile, {
-    query: { message, error: error ? '1' : '0', retry: retry ? '1' : '0' }
+    query: { message, error: error ? '1' : '0' }
   })
 }
 
 function startWeb() {
   const args = ['--profile', config.profile, '--no-open', '--host', host, '--port', String(port)]
   webChild = spawn(process.execPath, [dshLauncher, ...args], {
+    stdio: process.platform === 'win32' ? ['ignore', 'pipe', 'pipe', 'ipc'] : 'pipe',
     cwd: dshHome,
     env: childEnv(),
     windowsHide: true,
     detached: process.platform !== 'win32'
   })
+  if (process.platform === 'win32') {
+    require('./workspace-picker.cjs').serve(webChild, async () => {
+      if (!allowed || stopping || !workspace || workspace.isDestroyed()) return null
+      const result = await require('electron').dialog.showOpenDialog(workspace, {
+        title: '选择工作区目录', properties: ['openDirectory']
+      })
+      return result.canceled || !allowed || stopping ? null : result.filePaths[0] ?? null
+    }, log)
+  }
   // DSH 在 stdout 上发布当前进程的登录地址。裸端口没有本次会话的凭据。
   const lines = require('node:readline').createInterface({ input: webChild.stdout })
   lines.on('line', line => {
@@ -218,15 +234,22 @@ function saveCredentials(payload) {
       rememberPassword: !!payload.rememberPassword,
       autoLogin: !!payload.autoLogin && !!payload.rememberPassword
     }
-    // 密码仅在本机具备加密能力时落盘；否则退化为只记账号，绝不写明文。
-    if (data.rememberPassword && safeStorage.isEncryptionAvailable()) {
-      data.encryptedPassword = safeStorage.encryptString(String(payload.password || '')).toString('base64')
-    } else {
-      data.rememberPassword = false
-      data.autoLogin = false
+    if (data.rememberPassword) {
+      try {
+        data.encryptedPassword = passwordStore.encrypt(data.username, String(payload.password || ''))
+      } catch {
+        log('密码加密失败，仅保存账号')
+        data.rememberPassword = false
+        data.autoLogin = false
+      }
     }
-    fs.writeFileSync(credentialsFile, JSON.stringify(data, null, 2), 'utf-8')
-    try { fs.chmodSync(credentialsFile, 0o600) } catch { /* Windows 忽略 */ }
+    const temp = credentialsFile + '.' + require('node:crypto').randomUUID()
+    try {
+      fs.writeFileSync(temp, JSON.stringify(data, null, 2), { mode: 0o600, flag: 'wx' })
+      fs.renameSync(temp, credentialsFile)
+    } finally {
+      fs.rmSync(temp, { force: true })
+    }
   } catch (error) {
     log('保存登录凭据失败：' + error.message)
   }
@@ -236,16 +259,18 @@ function clearCredentials() {
   try { fs.rmSync(credentialsFile, { force: true }) } catch { /* 清理失败不影响流程 */ }
 }
 
-function decryptPassword() {
-  const saved = loadCredentials()
-  if (!saved || !saved.encryptedPassword || !safeStorage.isEncryptionAvailable()) return null
-  try { return safeStorage.decryptString(Buffer.from(saved.encryptedPassword, 'base64')) } catch { return null }
+function decryptPassword(saved) {
+  if (!saved?.encryptedPassword) return null
+  try { return passwordStore.decrypt(saved.username, saved.encryptedPassword) } catch {
+    log('无法解密已保存的密码，请重新登录')
+    return null
+  }
 }
 
 async function tryAutoLogin() {
   const saved = loadCredentials()
   if (!saved || !saved.autoLogin || !saved.rememberPassword) return false
-  const password = decryptPassword()
+  const password = decryptPassword(saved)
   if (!password || !saved.username) return false
   try {
     await passwordLogin(saved.username, password)
@@ -302,7 +327,8 @@ function fatal(message) {
 // 鉴权通过后的统一收尾：等待预热、放行工作台。
 async function finishAuth() {
   if (stopping || webError || allowed) return
-  if (gate.webContents.getURL().startsWith(loginUrl)) await showStatus('正在启动DeepSeek Harness')
+  // 阶段 3：预热期间展示准备工作台
+  await showStatus('正在准备工作台…')
   await warmup
   if (stopping || webError) return
   allowed = true
@@ -315,15 +341,20 @@ async function authorize() {
   if (checking || stopping || webError || allowed) return
   checking = true
   try {
-    const status = showStatus('正在启动DeepSeek Harness')
+    // 阶段 1：检查登录状态
+    const status = showStatus('正在检查登录状态…')
     if (!background) gate.show()
     const [, authorized] = await Promise.all([status, isLoggedIn()])
     if (stopping || webError) return
     if (authorized) {
+      // 阶段 2：登录态已确认
+      await showStatus('正在验证鉴权…')
       await finishAuth()
       return
     }
     // 未登录：先尝试自动登录，失败则展示本地登录页（不再加载外部网页、不再轮询）。
+    // 阶段 2：自动登录鉴权中
+    await showStatus('正在验证鉴权…')
     if (await tryAutoLogin()) {
       await finishAuth()
       return
@@ -333,7 +364,9 @@ async function authorize() {
   } catch (error) {
     if (!stopping && !webError) {
       log(error.message)
-      await showStatus(error.message, true, true)
+      // 鉴权异常退回登录窗口，原因由 bootstrap 回填到登录页错误条。
+      loginError = error.message
+      await gate.loadFile(loginFile)
     }
   } finally {
     checking = false
@@ -351,12 +384,20 @@ function setupLoginIpc() {
   }
   handle('login:bootstrap', () => {
     const saved = loadCredentials()
-    const password = saved?.rememberPassword ? decryptPassword() || '' : ''
+    const password = saved?.rememberPassword ? decryptPassword(saved) || '' : ''
+    // 曾勾选记住密码却解不开（密钥文件丢失/权限变化/换机器）：勾选框会按空密码回填，
+    // 此时给出明确原因，避免用户以为选项莫名丢失。凭据文件不改写，重新登录即可覆盖。
+    const decryptError = saved?.rememberPassword && !password
+      ? '已保存的密码无法解密，请重新登录并重新勾选「记住密码」和「自动登录」'
+      : ''
+    const error = loginError || decryptError
+    loginError = ''
     return {
       username: saved?.username || '',
       password,
       rememberPassword: !!password,
-      autoLogin: !!password && saved.autoLogin
+      autoLogin: !!password && saved.autoLogin,
+      error
     }
   })
   handle('login:submit', async (payload) => {
@@ -367,6 +408,8 @@ function setupLoginIpc() {
     try {
       await passwordLogin(username, password)
       saveCredentials({ ...payload, username })
+      // 阶段 2：手动登录成功，转入鉴权确认
+      await showStatus('正在验证鉴权…')
       finishAuth().catch(log)
       return { ok: true }
     } catch (error) {
@@ -488,10 +531,7 @@ function createWindows() {
     // 本地登录页与状态页属于本应用自有页面，放行其 file:// 导航。
     const isOwnPage = url === loginUrl || url.startsWith(loginUrl + '?')
       || url === statusUrl || url.startsWith(statusUrl + '?')
-    if (url === statusUrl + '?retry=now' && gate.webContents.getURL().startsWith(statusUrl + '?')) {
-      event.preventDefault()
-      authorize().catch(log)
-    } else if (!isOwnPage) {
+    if (!isOwnPage) {
       // 登录门既不允许跳到本地工作台，也不允许在门里打开任意外链。
       event.preventDefault()
     }

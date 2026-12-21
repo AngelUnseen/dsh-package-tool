@@ -217,7 +217,7 @@ body{margin:0;background:var(--surface);color:var(--ink);font:13px/1.5 var(--fon
       busy = value
       submitBtn.disabled = value
       if (value) {
-        submitText.textContent = text || '正在启动DeepSeek Harness'
+        submitText.textContent = text || '登录中...'
         if (!submitBtn.querySelector('.spinner')) {
           var s = document.createElement('span'); s.className = 'spinner'; s.id = 'spin'
           submitBtn.insertBefore(s, submitText)
@@ -260,6 +260,7 @@ body{margin:0;background:var(--surface);color:var(--ink);font:13px/1.5 var(--fon
     // 只在主进程成功解密后回填密码。
     window.loginApi.bootstrap().then(function (saved) {
       if (!saved) return
+      if (saved.error) showError(saved.error)
       if (user.value || pw.value) return
       user.value = saved.username || ''
       pw.value = saved.password || ''

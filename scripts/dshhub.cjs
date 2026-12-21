@@ -7,6 +7,9 @@ const { setTimeout: delay } = require('node:timers/promises')
 
 const url = 'http://127.0.0.1:18080'
 const win = process.platform === 'win32'
+// A stuck postgres command must fail the step instead of hanging the job until
+// the runner cancels it (a cancelled pwsh step enters its interactive debugger).
+const exec = (file, args, options = {}) => execFileSync(file, args, { timeout: 120000, ...options })
 
 function postgresBin() {
   if (!win) return '/usr/lib/postgresql/16/bin'
@@ -36,19 +39,19 @@ async function withHub(test) {
   try {
     const pw = join(dir, 'pg-password')
     fs.writeFileSync(pw, dbPassword, { mode: 0o600 })
-    execFileSync(join(pg, 'initdb'), ['-D', db, '-U', 'dshhub', '-E', 'UTF8', '--locale=C', '-A', 'scram-sha-256', '--pwfile', pw])
+    exec(join(pg, 'initdb'), ['-D', db, '-U', 'dshhub', '-E', 'UTF8', '--locale=C', '-A', 'scram-sha-256', '--pwfile', pw])
     fs.unlinkSync(pw)
     // CI clients use TCP only. The runner may not own Ubuntu's default socket directory.
     if (!win) fs.appendFileSync(join(db, 'postgresql.conf'), "\nunix_socket_directories = ''\n")
     const log = join(dir, 'postgres.log')
     try {
-      execFileSync(join(pg, 'pg_ctl'), ['-D', db, '-l', log, '-o', '-h 127.0.0.1 -p 15432', '-w', 'start'])
+      exec(join(pg, 'pg_ctl'), ['-D', db, '-l', log, '-o', '-h 127.0.0.1 -p 15432', '-w', 'start'])
     } catch (error) {
       if (fs.existsSync(log)) console.error(fs.readFileSync(log, 'utf8'))
       throw error
     }
     pgStarted = true
-    execFileSync(join(pg, 'createdb'), ['-h','127.0.0.1','-p','15432','-U','dshhub','dshhub'],
+    exec(join(pg, 'createdb'), ['-h','127.0.0.1','-p','15432','-U','dshhub','dshhub'],
       { env: { ...process.env, PGPASSWORD: dbPassword } })
     launch(process.env.REDIS_SERVER || 'redis-server', ['--bind', '127.0.0.1', '--port', '16379'])
     launch('java', ['-jar', join(target, jars[0]), '--spring.profiles.active=local',
@@ -84,7 +87,7 @@ async function withHub(test) {
       await stopped
       clearTimeout(timer)
     }
-    if (pgStarted) execFileSync(join(pg, 'pg_ctl'), ['-D', db, '-m', 'fast', '-w', 'stop'])
+    if (pgStarted) exec(join(pg, 'pg_ctl'), ['-D', db, '-m', 'fast', '-w', 'stop'])
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
   }
 }

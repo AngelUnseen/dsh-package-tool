@@ -23,7 +23,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
-      - run: node --test tests/cleanup.test.cjs
+      - run: node --test tests/cleanup.test.cjs tests/password-store.test.cjs
       - run: pnpm build
       - run: pnpm exec tsc --target es2022 --module commonjs --esModuleInterop --skipLibCheck --outDir out/ci --rootDir src src/main/pack/assemble.ts src/main/pack/builder.ts
       - run: node scripts/build-installer.cjs
@@ -51,6 +51,7 @@ jobs:
       - name: Install Electron test driver
         run: npm install --prefix out/e2e --registry=https://registry.npmjs.org --ignore-scripts --no-audit --no-fund playwright-core@1.56.1
       - if: runner.os == 'Windows'
+        timeout-minutes: 25
         run: |
           ./scripts/install-redis.ps1
           ./scripts/test-windows.ps1

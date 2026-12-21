@@ -85,6 +85,8 @@ templates/app/   生成的应用模板：鉴权门 + dsh web 预热 + 插件挂�
 
 ### 方德 DEB 安装
 
+- 安装后从应用菜单打开 **DeepSeek Harness**，或在终端运行 `deepseek-harness`。为兼容旧版升级，包管理器仍使用 `dsh-offline-app`。
+
 - 使用系统安装器。解包前检查程序是否正在运行，配置时以发起安装的普通用户身份初始化 profile 并挂载插件。安装日志列出插件及执行结果，配置插件时需要能访问包源。
 - 插件只写入该用户的 DSH_HOME。自定义目录时使用 `sudo --preserve-env=DSH_HOME,XDG_CONFIG_HOME dpkg -i ./安装包.deb`。图形安装器无法识别用户或挂载失败时，排除问题后以目标用户登录，运行 `sudo env DSH_INSTALL_USER="$(id -un)" dpkg --configure dsh-offline-app` 重试。
 - 工作台使用与 Windows 相同的 40px 标题栏和主题同步，窗口控制按钮由 Electron 绘制。Ubuntu 24.04 用于验证安装和启动。

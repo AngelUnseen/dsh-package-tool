@@ -1,6 +1,9 @@
 const assert = require('node:assert/strict')
 const { setTimeout: delay } = require('node:timers/promises')
 const { createServer } = require('node:net')
+// Playwright 只把 stderr 中匹配调试端口的行交给 waitForLine，其余 Electron 输出会被丢弃。
+// 进程提前退出时它只报 "Process failed to launch!"，打开 pw:browser 才能看到真实原因。
+process.env.DEBUG ||= 'pw:browser'
 const { _electron: electron } = require('../out/e2e/node_modules/playwright-core')
 const { withHub } = require('./dshhub.cjs')
 
@@ -24,7 +27,11 @@ function portFree() {
 
 async function verifyLogin({ user, password, url }) {
   assert.ok(await portFree(), 'Port 3080 is occupied before launch')
-  const app = await electron.launch({ executablePath: process.argv[2], timeout: 60000 })
+  const app = await electron.launch({
+    executablePath: process.argv[2],
+    timeout: 60000,
+    args: process.platform === 'linux' ? ['--no-sandbox'] : []
+  })
   try {
     const gate = await waitFor('login form', () => app.windows().find(page => /\/login\.html(?:\?|$)/.test(page.url())))
     const sessionUser = () => app.evaluate(async ({ session }, base) => {
@@ -42,6 +49,9 @@ async function verifyLogin({ user, password, url }) {
       }
     })
     gate.setDefaultTimeout(20000)
+    const logo = gate.locator('img.brand-mark')
+    await logo.waitFor({ state: 'visible' })
+    await logo.evaluate(image => image.decode())
     // Observe the real login request without reading credentials or changing responses.
     await app.evaluate(({ session }, base) => {
       globalThis.ciLoginStatuses = []

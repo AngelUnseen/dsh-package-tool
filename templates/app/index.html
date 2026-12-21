@@ -2,32 +2,115 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>DeepSeek Harness</title>
   <style>
-    body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #f7f9fe; color: #19233b; font: 15px/1.7 system-ui, sans-serif }
-    main { text-align: center; width: min(560px, 80vw) }
-    h1 { font-size: 24px; margin: 16px 0 8px }
-    p { overflow-wrap: anywhere; margin: 0; color: #536582 }
-    i { display: inline-block; width: 30px; height: 30px; border-radius: 50%; border: 3px solid #dce6fc; border-top-color: #3868ef; animation: spin 1s linear infinite }
-    .error i { display: none }
-    .error h1 { color: #b42f29 }
-    button { margin-top: 22px; padding: 9px 26px; color: white; background: #3868ef; border: 0; border-radius: 7px; cursor: pointer }
-    @keyframes spin { to { transform: rotate(360deg) } }
+:root{
+  /* 中性色（冷蓝倾向）—— 与登录页一致 */
+  --surface:oklch(100% 0 0);
+  --surface-2:oklch(98.2% 0.008 250);
+  --ink:oklch(25% 0.025 255);
+  --ink-3:oklch(53% 0.014 255);
+  /* DeepSeek Harness 品牌：鲸鱼深藏青 */
+  --brand:oklch(32% 0.035 255);
+  --brand-soft:oklch(96% 0.012 255);
+  --danger:oklch(56% 0.185 25);
+  --shadow-1:0 1px 2px oklch(30% 0.02 255 / .05);
+  --shadow-2:0 6px 20px oklch(35% 0.03 255 / .10),0 1px 3px oklch(35% 0.03 255 / .06);
+  --font:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei","PingFang SC",system-ui,sans-serif;
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{height:100%}
+body{margin:0;background:var(--surface);color:var(--ink);font:13px/1.5 var(--font);-webkit-font-smoothing:antialiased}
+
+.view{position:relative;width:100vw;height:100vh;display:grid;place-items:center;overflow:hidden;background:var(--surface)}
+/* 极淡的品牌冷蓝光晕：为等待态提供呼吸感，不空洞 */
+.view::before{
+  content:'';position:absolute;left:50%;top:46%;width:340px;height:340px;
+  transform:translate(-50%,-50%);pointer-events:none;
+  background:radial-gradient(circle,oklch(62% 0.10 256 / .075) 0%,oklch(62% 0.10 256 / .025) 42%,transparent 70%);
+}
+
+/* 启动中 */
+.boot{width:100%;display:flex;flex-direction:column;align-items:center;position:relative;z-index:1}
+.logo-orbit{position:relative;width:64px;height:64px;margin-bottom:30px}
+.logo-orbit .halo{
+  position:absolute;inset:-20px;border-radius:50%;
+  background:radial-gradient(circle,oklch(58% 0.14 256 / .20) 0%,oklch(58% 0.14 256 / .05) 45%,transparent 70%);
+  animation:breathe 2.8s ease-in-out infinite alternate;
+}
+@keyframes breathe{from{transform:scale(.9);opacity:.55}to{transform:scale(1.12);opacity:1}}
+.logo-orbit img{
+  position:relative;z-index:2;display:block;width:64px;height:64px;border-radius:18px;
+  background:var(--surface-2);box-shadow:var(--shadow-2);
+}
+.orbit{position:absolute;inset:-16px;width:96px;height:96px;z-index:1;animation:spin 1.15s linear infinite}
+.orbit circle{fill:none;stroke-width:2.5}
+.orbit .track{stroke:var(--brand-soft)}
+.orbit .arc{
+  stroke:var(--brand);stroke-linecap:round;stroke-dasharray:66 264;
+  filter:drop-shadow(0 0 3px oklch(45% 0.12 256 / .35));
+}
+@keyframes spin{to{transform:rotate(360deg)}}
+.brand-name{font-size:16px;font-weight:680;letter-spacing:.01em;color:var(--ink);margin:0}
+.status-text{margin:7px 0 0;font-size:12.5px;color:var(--ink-3);letter-spacing:.01em;overflow-wrap:anywhere}
+.pulse-dots{display:flex;gap:7px;justify-content:center;margin-top:30px;height:8px;align-items:center}
+.pulse-dots i{
+  width:5px;height:5px;border-radius:50%;background:var(--brand);opacity:.22;
+  animation:dotPulse 1.5s ease-in-out infinite;
+}
+.pulse-dots i:nth-child(2){animation-delay:.16s}
+.pulse-dots i:nth-child(3){animation-delay:.32s}
+.pulse-dots i:nth-child(4){animation-delay:.48s}
+.pulse-dots i:nth-child(5){animation-delay:.64s}
+@keyframes dotPulse{0%,100%{opacity:.2;transform:scale(.85)}50%{opacity:1;transform:scale(1.15)}}
+
+/* 工作台启动失败：仅图标 + 红色文案 */
+.fail{width:100%;padding:0 34px;display:flex;flex-direction:column;align-items:center;position:relative;z-index:1}
+.fail-mark{
+  width:64px;height:64px;border-radius:18px;display:block;
+  background:var(--surface-2);box-shadow:var(--shadow-1);
+  margin-bottom:18px;filter:saturate(.7);
+}
+.fail-text{
+  margin:0;color:var(--danger);font-size:12.5px;line-height:1.6;
+  text-align:center;overflow-wrap:anywhere;
+}
   </style>
 </head>
 <body>
-  <main><i></i><h1>DeepSeek Harness</h1><p>正在启动DeepSeek Harness</p><button hidden>重新验证</button></main>
+  <main class="view">
+    <section class="boot" id="boot" role="status" aria-live="polite">
+      <div class="logo-orbit">
+        <span class="halo" aria-hidden="true"></span>
+        <svg class="orbit" viewBox="0 0 96 96" aria-hidden="true">
+          <circle class="track" cx="48" cy="48" r="42"/>
+          <circle class="arc" cx="48" cy="48" r="42"/>
+        </svg>
+        <img src="icon.png" alt="DeepSeek Harness">
+      </div>
+      <h1 class="brand-name">DeepSeek Harness</h1>
+      <p class="status-text" id="statusText">正在检查登录状态…</p>
+      <div class="pulse-dots" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+    </section>
+
+    <section class="fail" id="fail" hidden role="alert">
+      <img class="fail-mark" src="icon.png" alt="">
+      <p class="fail-text" id="failMsg">本地工作台未能就绪，请退出托盘应用后重新启动。</p>
+    </section>
+  </main>
   <script>
     const params = new URLSearchParams(location.search)
+    const message = params.get('message')
     if (params.get('error') === '1') {
-      document.body.className = 'error'
-      document.querySelector('h1').textContent = params.get('retry') === '1' ? '登录验证失败' : '工作台启动失败'
+      document.getElementById('boot').hidden = true
+      document.getElementById('fail').hidden = false
+      if (message) document.getElementById('failMsg').textContent = message
+    } else if (message) {
+      document.getElementById('statusText').textContent = message
     }
-    const retry = document.querySelector('button')
-    retry.hidden = params.get('retry') !== '1'
-    retry.onclick = () => { location.href = 'index.html?retry=now' }
-    if (params.has('message')) document.querySelector('p').textContent = params.get('message')
   </script>
 </body>
 </html>

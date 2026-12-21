@@ -31,7 +31,13 @@ else
   sudo --preserve-env=DSH_HOME,XDG_CONFIG_HOME apt-get install -y "$deb"
 fi
 [[ $(dpkg-query -W -f='${Status}' "$pkg") == 'install ok installed' ]]
-exe=$(dpkg -L "$pkg" | grep -E '^/opt/[^/]+/dsh-offline-app$')
+exe='/opt/DeepSeek Harness/DeepSeek Harness'
+desktop='/usr/share/applications/DeepSeek Harness.desktop'
+[[ /usr/bin/deepseek-harness -ef $exe ]]
+grep -Fx 'Name=DeepSeek Harness' "$desktop"
+grep -Fx "Exec=\"$exe\" %U" "$desktop"
+grep -Fx 'Icon=/opt/DeepSeek Harness/resources/icon.png' "$desktop"
+[[ -s '/opt/DeepSeek Harness/resources/icon.png' ]]
 [[ -x $exe ]]
 runtime="$(dirname "$exe")/resources/runtime/primary-runtime"
 deps="$runtime/dependencies"

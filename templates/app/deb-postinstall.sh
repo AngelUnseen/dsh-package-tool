@@ -3,7 +3,8 @@ set -eu
 [[ $1 == configure ]] || exit 0
 dir='/opt/${sanitizedProductName}'
 exe="$dir/${executable}"
-update-alternatives --install '/usr/bin/${executable}' '${executable}' "$exe" 100
+update-alternatives --remove dsh-offline-app "$dir/dsh-offline-app"
+update-alternatives --install /usr/bin/deepseek-harness deepseek-harness "$exe" 100
 chmod 4755 "$dir/chrome-sandbox"
 if command -v update-mime-database >/dev/null; then update-mime-database /usr/share/mime || true; fi
 if command -v update-desktop-database >/dev/null; then update-desktop-database || true; fi

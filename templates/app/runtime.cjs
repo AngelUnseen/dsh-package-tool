@@ -3,8 +3,40 @@ const fs = require('node:fs')
 const { spawn } = require('node:child_process')
 const config = require('./app-config.json')
 
+// 把插件目标拆成包名与 --registry 选项。
+// 每行形如 "pkg@ver --registry <url>"、"pkg@ver --registry=<url>" 或 "pkg@ver"；
+// --registry 可选。DSH 只识别以 --registry= 开头的独立参数，故统一转成等号形式，
+// 否则它会被当成包名的一部分，registry 不生效。
+function parsePluginTargets(raw) {
+  const unquote = value => value.replace(/^["']|["']$/g, '')
+  const packages = []
+  const registries = []
+  for (const line of String(raw || '').split(/[\n,]/)) {
+    const tokens = line.trim().split(/\s+/).filter(Boolean)
+    for (let i = 0; i < tokens.length; i++) {
+      const token = tokens[i]
+      if (token === '--registry') {
+        const url = tokens[i + 1]
+        if (url && !url.startsWith('-')) {
+          registries.push(unquote(url))
+          i++
+        }
+      } else if (token.startsWith('--registry=')) {
+        const url = unquote(token.slice('--registry='.length))
+        if (url) registries.push(url)
+      } else if (!token.startsWith('-')) {
+        packages.push(token)
+      }
+    }
+  }
+  return {
+    packages,
+    registryFlags: [...new Set(registries)].map(url => `--registry=${url}`)
+  }
+}
+
 // Electron 主进程与 DEB 无界面安装进程共用同一份运行环境和 profile 迁移逻辑。
-module.exports = function createRuntime(packagedResources, dataDir, log) {
+function createRuntime(packagedResources, dataDir, log) {
   const resourcesDir = path.join(__dirname, 'dsh')
   const runtime = path.join(packagedResources, 'runtime')
   const primaryRuntime = path.join(runtime, 'primary-runtime')
@@ -96,15 +128,14 @@ module.exports = function createRuntime(packagedResources, dataDir, log) {
   }
 
   async function installPlugins() {
-    const targets = String(config.pluginTargets || '').split(/[\n,]/).map(s => s.trim()).filter(Boolean)
-    const names = targets.filter(s => !s.startsWith('--'))
-    if (!names.length) {
+    const { packages, registryFlags } = parsePluginTargets(config.pluginTargets)
+    if (!packages.length) {
       log('未配置挂载插件。')
       return
     }
     await prepareProfile()
-    for (const name of names) log('正在挂载插件：' + name)
-    const args = ['plugin', '--profile', config.profile, 'add', ...targets]
+    for (const name of packages) log('正在挂载插件：' + name)
+    const args = ['plugin', '--profile', config.profile, 'add', ...packages, ...registryFlags]
     await new Promise((resolve, reject) => {
       const child = spawn(process.execPath, [dshLauncher, ...args], {
         cwd: dshHome,
@@ -126,8 +157,11 @@ module.exports = function createRuntime(packagedResources, dataDir, log) {
         }
       })
     })
-    log('插件挂载完成（' + names.length + ' 个）。')
+    log('插件挂载完成（' + packages.length + ' 个）。')
   }
 
   return { dshHome, dshLauncher, childEnv, prepareProfile, installPlugins }
 }
+
+module.exports = createRuntime
+module.exports.parsePluginTargets = parsePluginTargets

@@ -1,6 +1,7 @@
 {
   "name": "dsh-offline-app",
   "productName": "__PRODUCT_NAME__",
+  "desktopName": "__PRODUCT_NAME__.desktop",
   "version": "__VERSION__",
   "homepage": "https://github.com/AngelUnseen/dsh-package-tool",
   "description": "Internal offline DSH desktop application with startup auth gate",
