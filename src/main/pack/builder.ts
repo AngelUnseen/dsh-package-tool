@@ -5,13 +5,15 @@ import { pipeline } from 'node:stream/promises'
 import { mkdir, rename, rm, readFile, writeFile, readdir } from 'node:fs/promises'
 import { join, relative } from 'node:path'
 import { installerName, type PackConfig } from '../../shared/types'
-import type { LogFn } from './materials'
+import { digest, key, lookup, publish, timed } from './cache'
+import { archiveTree, prepareDependencies, restoreTree, type LogFn } from './materials'
 
 /** 调用 electron-builder 产出安装包，并按约定重命名产物 */
 export async function buildInstaller(
   stagingDir: string,
   config: PackConfig,
-  log?: LogFn
+  log: LogFn = () => {},
+  phase: LogFn = () => {}
 ): Promise<string[]> {
   const isWindows = config.packageType === 'windows-exe'
   const icon = join(stagingDir, 'icon.ico')
@@ -26,10 +28,34 @@ export async function buildInstaller(
   // 无签名证书时避免解压 winCodeSign 所需的符号链接权限。
   const signing = Boolean(process.env.WIN_CSC_LINK || process.env.CSC_LINK)
   try {
-    const results = await build({
+    const dependencies = await timed(log, '准备 DSH 依赖', () => prepareDependencies(stagingDir, log))
+    // Windows 未签名输出可完整复用。模板、动态配置和运行时任一变化均重新组装。
+    const snapshot = isWindows && !signing ? await snapshotId(stagingDir, dependencies.hash) : undefined
+    const archive = snapshot && await lookup(snapshot, log)
+    const prepackaged = archive ? join(workOutput, 'win-unpacked') : undefined
+    if (!archive) await dependencies.restore()
+    phase('electron')
+    log('正在准备 Electron 应用…')
+    if (archive && prepackaged) {
+      await mkdir(prepackaged, { recursive: true })
+      await timed(log, '恢复 Electron 应用', () => restoreTree(prepackaged, archive))
+      phase('manifest')
+      await timed(log, '生成卸载清单', () => writeManifest(prepackaged, stagingDir))
+      phase('compress')
+    }
+    if (archive) log('正在压缩应用文件…')
+    let appDir: string | undefined
+    let start = performance.now()
+    const report = (label: string) => {
+      log(label + ' 耗时 ' + ((performance.now() - start) / 1000).toFixed(1) + ' 秒')
+      start = performance.now()
+    }
+    const results = await timed(log, 'electron-builder', () => build({
+      prepackaged,
       projectDir: stagingDir,
       x64: true,
       config: {
+        compression: 'normal',
         appId: 'com.internal.dsh.offline',
         productName: 'DeepSeek Harness',
         // DSH 的菜单依赖 CSS Anchor Positioning，与官方 Desktop 使用相同版本。
@@ -56,6 +82,8 @@ export async function buildInstaller(
         npmRebuild: false,
         extraResources: ['icon.png', 'tray.ico', 'icon.ico'],
         afterPack: async ({ appOutDir }) => {
+          report('Electron 准备及 ASAR 归档')
+          appDir = appOutDir
           const root = join(appOutDir, 'resources')
           const runtime = join(root, 'runtime')
           await mkdir(join(runtime, 'cli'), { recursive: true })
@@ -69,9 +97,13 @@ export async function buildInstaller(
           if (isWindows) {
             await writeFile(join(runtime, 'bin', 'node.cmd'), '@"%~dp0..\\primary-runtime\\dependencies\\node\\bin\\node.exe" %*\r\n')
             if (!signing) await applyIcon(join(appOutDir, 'DeepSeek Harness.exe'), icon, config.productVersion)
-            await writeManifest(appOutDir, stagingDir)
+            report('运行时及图标处理')
+            phase('manifest')
+            await timed(log, '生成卸载清单', () => writeManifest(appOutDir, stagingDir))
           }
-          log?.('正在压缩应用文件…')
+          start = performance.now()
+          phase('compress')
+          log('正在压缩应用文件…')
         },
         win: isWindows ? { target: ['nsis'], icon, signAndEditExecutable: signing } : undefined,
         linux: isWindows ? undefined : { target: ['deb'] },
@@ -81,6 +113,7 @@ export async function buildInstaller(
           fpm: ['--before-install', join(stagingDir, 'deb-preinstall.sh')]
         },
         nsis: {
+          differentialPackage: false,
           script: join(stagingDir, 'offline.nsi'),
           installerLanguages: ['zh_CN'],
           installerIcon: icon,
@@ -92,22 +125,34 @@ export async function buildInstaller(
           createDesktopShortcut: true
         }
       }
-    })
-
+    }))
+    report('压缩及生成安装包')
+    phase('save')
     const installer = results.find((file) => file.endsWith(isWindows ? '.exe' : '.deb'))
     if (!installer) throw new Error('electron-builder 未返回安装包')
     const target = join(config.outputDir, installerName(config))
     log?.('正在保存安装包…')
     const temp = target + '.' + randomUUID() + '.tmp'
     try {
-      await pipeline(createReadStream(installer), createWriteStream(temp, { flags: 'wx' }))
+      try {
+        await rename(installer, temp)
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EXDEV') throw error
+        await pipeline(createReadStream(installer), createWriteStream(temp, { flags: 'wx' }))
+      }
       await rename(temp, target)
     } finally {
       await rm(temp, { force: true })
     }
+    report('保存安装包')
+    if (snapshot && appDir && !archive) {
+      const source = appDir
+      await timed(log, '保存预构建应用', () => publish(snapshot, file => archiveTree(source, file, '.')))
+        .catch(error => log('无法保存预构建应用：' + error))
+    }
     return [target]
   } finally {
-    await rm(workOutput, { recursive: true, force: true, maxRetries: 3 }).catch((error) => {
+    await timed(log, '释放构建目录', () => rm(workOutput, { recursive: true, force: true, maxRetries: 3 })).catch((error) => {
       console.error(error)
     })
   }
@@ -151,4 +196,17 @@ async function writeManifest(root: string, stagingDir: string) {
   }
   dirs.sort((a, b) => b.length - a.length)
   await writeFile(join(stagingDir, 'installed-files.txt'), [...files, ...dirs, ''].join('\r\n'), 'utf16le')
+}
+
+// 归档规则、Electron 版本或运行时加工逻辑改变时同步更新版本。
+export async function snapshotId(dir: string, dependencies: string) {
+  const inputs = [
+    'package.json', 'main.js', 'runtime.cjs', 'index.html', 'login.html', 'login-preload.js',
+    'workspace-preload.js', 'icon.png', 'icon.ico', 'tray.ico', 'app-config.json', 'plugin-launcher.js',
+    'resources/primary-runtime/runtime.json',
+    ...(await readdir(join(dir, '_download'))).sort().map(file => '_download/' + file)
+  ]
+  const hashes = []
+  for (const file of inputs) hashes.push(await digest(join(dir, file)))
+  return 'Windows 预构建应用:' + key('44.11.5-win-x64-v1', dependencies, inputs, hashes)
 }

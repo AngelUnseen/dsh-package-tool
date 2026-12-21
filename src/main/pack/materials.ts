@@ -1,8 +1,9 @@
 import type { PackConfig } from '../../shared/types'
+import { cached, digest, key, timed } from './cache'
 import { spawn } from 'node:child_process'
 import { existsSync, createWriteStream } from 'node:fs'
-import { mkdir, writeFile, appendFile, symlink, unlink } from 'node:fs/promises'
-import { join, dirname } from 'node:path'
+import { copyFile, stat, readdir, mkdir, writeFile, appendFile, symlink, unlink } from 'node:fs/promises'
+import { join, dirname, extname } from 'node:path'
 import { createHash } from 'node:crypto'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
@@ -48,7 +49,7 @@ function run(cmd: string, args: string[], cwd: string, log?: LogFn): Promise<voi
 export type Progress = (received: number, total?: number) => void
 
 async function downloadFile(url: string, dest: string, progress: Progress, checksum?: string) {
-  const response = await fetch(url, { headers: { 'Accept-Encoding': 'identity' } })
+  const response = await fetch(url, { signal: AbortSignal.timeout(600000), headers: { 'Accept-Encoding': 'identity' } })
   if (!response.ok || !response.body) throw new Error('下载失败 ' + url + ' HTTP ' + response.status)
   const total = response.headers.has('content-encoding') ? undefined : Number(response.headers.get('content-length')) || undefined
   const hash = createHash('sha256')
@@ -67,40 +68,9 @@ async function downloadFile(url: string, dest: string, progress: Progress, check
       yield chunk
     }
   }, createWriteStream(dest))
-  if (total && received !== total) throw new Error('下载不完整 ' + url)
+  if (!received || (total && received !== total)) throw new Error('下载不完整 ' + url)
   if (checksum && hash.digest('hex') !== checksum) throw new Error('Python 下载校验失败')
   progress(received, received)
-}
-
-/** 检查 npm registry 上是否存在指定版本的 DSH 包 */
-export async function checkDshVersion(version: string): Promise<void> {
-  const url = `${DSH_REGISTRY}/${DSH_PACKAGE.replace('/', '%2F')}/${version}`
-  const response = await fetch(url, { method: 'HEAD' })
-  if (!response.ok) throw new Error(`registry 上找不到 ${DSH_PACKAGE}@${version}（HTTP ${response.status}）`)
-}
-
-/** 检查 npmmirror 上是否存在目标平台的 Node 运行时 */
-export async function checkNodeVersion(version: string, platform: NodeJS.Platform): Promise<void> {
-  const file = platform === 'win32'
-    ? `node-v${version}-win-x64.zip`
-    : `node-v${version}-linux-x64.tar.xz`
-  const response = await fetch(`${NODE_MIRROR}v${version}/${file}`, { method: 'HEAD' })
-  if (!response.ok) throw new Error(`镜像上找不到 ${file}（HTTP ${response.status}）`)
-}
-
-/** 下载阶段只保存归档，待所有物料下载完成后统一解压。 */
-export async function fetchNodeRuntime(
-  version: string,
-  platform: NodeJS.Platform,
-  stagingDir: string,
-  progress: Progress
-): Promise<string> {
-  const file = platform === 'win32'
-    ? `node-v${version}-win-x64.zip`
-    : `node-v${version}-linux-x64.tar.xz`
-  const archive = join(stagingDir, '_download', file)
-  await downloadFile(`${NODE_MIRROR}v${version}/${file}`, archive, progress)
-  return archive
 }
 
 export async function extractNode(stagingDir: string, archive: string) {
@@ -114,11 +84,6 @@ export async function extractNode(stagingDir: string, archive: string) {
   if (!existsSync(actual)) throw new Error(`Node 运行时解压结果缺失：${actual}`)
 }
 
-export async function fetchDsh(version: string, staging: string, progress: Progress) {
-  const url = DSH_REGISTRY + '/' + DSH_PACKAGE + '/-/dsh-' + version + '.tgz'
-  await downloadFile(url, join(staging, '_download', 'dsh.tgz'), progress)
-}
-
 export async function installDsh(staging: string, log: LogFn) {
   const dir = join(staging, 'resources')
   await mkdir(dir, { recursive: true })
@@ -130,27 +95,13 @@ export async function installDsh(staging: string, log: LogFn) {
   const win = process.platform === 'win32'
   const npm = join(bin, win ? 'node_modules' : '../lib/node_modules', 'npm', 'bin', 'npm-cli.js')
   await run(join(bin, win ? 'node.exe' : 'node'), [npm, 'install', '--registry=' + DSH_REGISTRY, '--ignore-scripts',
-    '--no-audit', '--no-fund', '--no-package-lock', '--loglevel=error'], dir, log)
+    '--prefer-offline', '--no-audit', '--no-fund', '--no-package-lock', '--loglevel=error'], dir, log)
   if (!existsSync(join(dir, 'node_modules', DSH_PACKAGE, 'lib', 'bin.js'))) throw new Error('DSH CLI 缺失')
   await adaptShortcuts(dir, log)
 }
 
 function pnpmUrl(version: string) {
   return DSH_REGISTRY + '/pnpm/-/pnpm-' + version + '.tgz'
-}
-
-async function checkArchive(name: string, url: string) {
-  const response = await fetch(url, { method: 'HEAD' })
-  if (!response.ok) throw new Error(name + ' 发行包不可用（HTTP ' + response.status + '）')
-}
-
-export async function checkPnpmVersion(version: string) {
-  await checkArchive('pnpm ' + version, pnpmUrl(version))
-}
-
-export async function fetchPnpm(version: string, staging: string, progress: Progress) {
-  const archive = join(staging, '_download', 'pnpm.tgz')
-  await downloadFile(pnpmUrl(version), archive, progress)
 }
 
 export async function extractPnpm(staging: string) {
@@ -188,19 +139,6 @@ async function resolvePythonBuild(version: string): Promise<PythonBuild> {
   return build
 }
 
-export async function checkPythonVersion(version: string) {
-  const build = await resolvePythonBuild(version)
-  await checkArchive('Python ' + version, build.url)
-  return build
-}
-
-export async function fetchPython(version: string, build: PythonBuild, staging: string, progress: Progress) {
-  const file = process.platform === 'win32' ? 'python-' + version + '-embed-amd64.zip' : 'python.tar.gz'
-  const archive = join(staging, '_download', file)
-  await downloadFile(build.url, archive, progress, build.sha256)
-  return archive
-}
-
 export async function extractPython(version: string, staging: string, archive: string) {
   const win = process.platform === 'win32'
   const dir = join(staging, 'resources', 'primary-runtime', 'dependencies', 'python')
@@ -234,4 +172,95 @@ export async function writeRuntimeManifest(staging: string, config: PackConfig) 
     pythonPackages: {}
   }
   await writeFile(join(staging, 'resources', 'primary-runtime', 'runtime.json'), JSON.stringify(manifest, null, 2))
+}
+
+export function archiveTree(dir: string, file: string, ...entries: string[]) {
+  return run(tarCommand(), ['-cf', file, '-C', dir, ...entries], dir)
+}
+
+export function restoreTree(dir: string, file: string) {
+  return run(tarCommand(), ['-xf', file, '-C', dir], dir)
+}
+
+export async function prepareDependencies(dir: string, log: LogFn) {
+  const node = (await readdir(join(dir, '_download'))).find(file => file.startsWith('node-v'))
+  if (!node) throw new Error('缺失 Node.js 归档')
+  const id = 'DSH 依赖:' + key('shortcuts-v1', process.platform, process.arch, DSH_REGISTRY,
+    await digest(join(dir, '_download', 'dsh.tgz')),
+    await digest(join(dir, '_download', node)))
+  const resources = join(dir, 'resources')
+  let installed = false
+  const archive = await cached(id, async file => {
+    await timed(log, 'npm 安装依赖', () => installDsh(dir, log))
+    installed = true
+    await timed(log, '保存依赖', () => archiveTree(resources, file, 'node_modules'))
+  }, log)
+  return {
+    hash: extname(archive).slice(1),
+    async restore() {
+      if (!installed) await timed(log, '恢复依赖', () => restoreTree(resources, archive))
+    }
+  }
+}
+
+export async function prepareMaterials(dir: string, config: PackConfig, log: LogFn, phase: (name: string) => void,
+  progress: Progress = () => {}) {
+  const win = process.platform === 'win32'
+  const node = 'node-v' + config.nodePackages + (win ? '-win-x64.zip' : '-linux-x64.tar.xz')
+  const py = config.pythonVersion
+  const download = join(dir, '_download')
+  await mkdir(download, { recursive: true })
+  const sizes = new Map<string, [number, number | undefined]>()
+  async function get(name: string, file: string, url: string, checksum?: string) {
+    return timed(log, '准备 ' + name, async () => {
+      const report: Progress = (received, total) => {
+        sizes.set(name, [received, total])
+        const all = [...sizes.values()]
+        progress(all.reduce((sum, item) => sum + item[0], 0),
+          all.length === 4 && all.every(item => item[1]) ? all.reduce((sum, item) => sum + item[1]!, 0) : undefined)
+      }
+      const source = await cached(name + ':' + url, path => downloadFile(url, path, report, checksum), log, checksum)
+      const dest = join(download, file)
+      await copyFile(source, dest)
+      const { size } = await stat(dest)
+      report(size, size)
+      return dest
+    })
+  }
+  async function python() {
+    const build = await resolvePythonBuild(py)
+    const file = win ? 'python-' + py + '-embed-amd64.zip' : 'python.tar.gz'
+    const mirror = process.env.DSH_PYTHON_MIRROR
+    const checksum = process.env.DSH_PYTHON_SHA256
+    if (win && mirror?.startsWith('https://') && checksum && /^[a-f0-9]{64}$/i.test(checksum)) {
+      try {
+        return await get('Python', file, new URL(py + '/' + file, mirror.replace(/\/?$/, '/')).href, checksum.toLowerCase())
+      } catch {
+        log('Python 镜像不可用，回退到官方源')
+      }
+    }
+    return get('Python', file, build.url, win ? checksum?.toLowerCase() : build.sha256)
+  }
+  phase('materials')
+  // 等所有并行写入结束后才允许调用方删除工作目录。
+  const downloads = await Promise.allSettled([
+    get('Node.js', node, NODE_MIRROR + 'v' + config.nodePackages + '/' + node),
+    python(),
+    get('DSH', 'dsh.tgz', DSH_REGISTRY + '/' + DSH_PACKAGE + '/-/dsh-' + config.dshVersion + '.tgz'),
+    get('pnpm', 'pnpm.tgz', pnpmUrl(config.pnpmVersion))
+  ])
+  const paths = downloads.map(result => {
+    if (result.status === 'rejected') throw result.reason
+    return result.value
+  })
+  phase('extract-runtime')
+  const extracted = await Promise.allSettled([
+    (async () => {
+      await timed(log, '解压 Node.js', () => extractNode(dir, paths[0]))
+      await timed(log, '解压 pnpm', () => extractPnpm(dir))
+    })(),
+    timed(log, '解压 Python', () => extractPython(py, dir, paths[1]))
+  ])
+  for (const result of extracted) if (result.status === 'rejected') throw result.reason
+  await writeRuntimeManifest(dir, config)
 }

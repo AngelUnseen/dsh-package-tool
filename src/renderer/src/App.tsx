@@ -37,16 +37,15 @@ interface TextFieldProps {
 }
 
 const STAGE_NAMES = {
-  'check-dsh': '检查 DSH 版本',
-  'check-node': '检查 Node.js 版本',
-  'check-pnpm': '检查 pnpm 版本',
-  'check-python': '检查 Python 版本',
-  'download-dsh': '下载 DSH',
-  'download-node': '下载 Node.js',
-  'download-pnpm': '下载 pnpm',
-  'download-python': '下载 Python',
+  materials: '并行准备物料',
   'extract-runtime': '解压运行时',
-  'build-installer': '生成安装包'
+  assemble: '组装应用模板',
+  dependencies: '准备 DSH 依赖',
+  electron: '构建 Electron 应用',
+  manifest: '生成安装清单',
+  compress: '压缩安装包',
+  save: '保存安装包',
+  finish: '完成打包'
 }
 const STAGES = Object.values(STAGE_NAMES)
 const PHASE_TO_STAGE = Object.fromEntries(Object.keys(STAGE_NAMES).map((phase, i) => [phase, i]))

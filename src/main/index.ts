@@ -4,21 +4,8 @@ import { tmpdir } from 'node:os'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { DEFAULT_CONFIG, type AuthMethod, type PackConfig, type PackProgress } from '../shared/types'
 import { AUTH_METHODS, NODE_MIN_VERSION, VERSION_RE, validAuthBaseUrl, validProfile, atLeastVersion } from '../shared/constants'
-import {
-  checkDshVersion,
-  checkNodeVersion,
-  checkPnpmVersion,
-  checkPythonVersion,
-  fetchDsh,
-  extractNode,
-  extractPnpm,
-  extractPython,
-  installDsh,
-  fetchPnpm,
-  fetchPython,
-  writeRuntimeManifest,
-  fetchNodeRuntime
-} from './pack/materials'
+import { prepareMaterials } from './pack/materials'
+import { timed } from './pack/cache'
 import { assembleApp } from './pack/assemble'
 import { runBuilder } from './pack/run-builder'
 import { appendFileSync } from 'node:fs'
@@ -110,87 +97,38 @@ function failureMessage(error: unknown, step: string): string {
 }
 
 async function runPack(config: PackConfig) {
-  const stagingDir = await mkdtemp(join(tmpdir(), 'dsh-pack-'))
-  const progress = (received: number, total?: number) =>
-    emit({ phase, percent, level: 'info', message: '', download: { received, total } })
-  let phase = 'check-dsh'
-  let percent = 0
-  let step = '准备打包'
+  const started = performance.now()
+  await mkdir(config.outputDir, { recursive: true })
+  const stagingDir = await mkdtemp(join(config.outputDir, '.dsh-')).catch(() => mkdtemp(join(tmpdir(), 'dsh-pack-')))
+  const stages: Record<string, number> = {
+    materials: 5, 'extract-runtime': 25, assemble: 35, dependencies: 40, electron: 55,
+    manifest: 70, compress: 75, save: 95, finish: 98
+  }
+  let phase = 'materials'
   const log = (message: string) => {
-    step = message.replace(/^正在|…$/g, '')
-    emit({ phase, percent, message, level: 'info' })
+    diagnostic(message)
+    emit({ phase, percent: stages[phase], message, level: 'info' })
   }
-
+  const setPhase = (name: string) => { phase = name }
+  let outputs: string[] | undefined
   try {
-    phase = 'check-dsh'
-    percent = 10
-    log(`检查 DSH 版本 ${config.dshVersion}…`)
-    await checkDshVersion(config.dshVersion)
-
-    phase = 'check-node'
-    percent = 20
-    log(`检查 Node.js 版本 ${config.nodePackages}…`)
-    await checkNodeVersion(config.nodePackages, process.platform)
-
-    phase = 'check-pnpm'
-    percent = 25
-    log('检查 pnpm 版本 ' + config.pnpmVersion + '…')
-    await checkPnpmVersion(config.pnpmVersion)
-
-    phase = 'check-python'
-    percent = 30
-    log('检查 Python 版本 ' + config.pythonVersion + '…')
-    const pythonBuild = await checkPythonVersion(config.pythonVersion)
-
-    phase = 'download-dsh'
-    percent = 35
-    log('下载 DSH…')
-    await fetchDsh(config.dshVersion, stagingDir, progress)
-
-    phase = 'download-node'
-    percent = 55
-    log('下载 Node.js…')
-    const nodeArchive = await fetchNodeRuntime(config.nodePackages, process.platform, stagingDir, progress)
-
-    phase = 'download-pnpm'
-    percent = 65
-    log('下载 pnpm…')
-    await fetchPnpm(config.pnpmVersion, stagingDir, progress)
-
-    phase = 'download-python'
-    percent = 75
-    log('下载 Python…')
-    const pythonArchive = await fetchPython(config.pythonVersion, pythonBuild, stagingDir, progress)
-
-    phase = 'extract-runtime'
-    percent = 80
-    log('解压 Node.js…')
-    await extractNode(stagingDir, nodeArchive)
-    log('解压 pnpm…')
-    await extractPnpm(stagingDir)
-    log('解压 Python…')
-    await extractPython(config.pythonVersion, stagingDir, pythonArchive)
-    await writeRuntimeManifest(stagingDir, config)
-
-    phase = 'build-installer'
-    percent = 85
-    log('正在安装 DSH 所需的组件…')
-    await installDsh(stagingDir, diagnostic)
-    await assembleApp(stagingDir, config, log)
-    const outputs = await runBuilder(stagingDir, config, log, diagnostic)
-
-    percent = 100
-    emit({
-      phase: 'build-installer',
-      percent,
-      message: `安装包已保存到 ${outputs.join('、')}`,
-      level: 'success'
-    })
+    await prepareMaterials(stagingDir, config, log, setPhase, (received, total) =>
+      emit({ phase, percent: stages[phase], level: 'info', message: '', download: { received, total } }))
+    phase = 'assemble'
+    await timed(log, '组装应用模板', () => assembleApp(stagingDir, config, log))
+    phase = 'dependencies'
+    outputs = await timed(log, '安装包构建进程', () => runBuilder(stagingDir, config, log, diagnostic, setPhase))
   } catch (error) {
-    return { ok: false, error: failureMessage(error, step) }
+    return { ok: false, error: failureMessage(error, '打包') }
   } finally {
-    await rm(stagingDir, { recursive: true, force: true }).catch(error => diagnostic(String(error)))
+    if (outputs) phase = 'finish'
+    await timed(log, '释放临时工作目录', () => rm(stagingDir, { recursive: true, force: true })
+      .catch(error => diagnostic(String(error))))
+    log('总耗时 ' + ((performance.now() - started) / 1000).toFixed(1) + ' 秒')
   }
+  const message = '安装包已保存到 ' + outputs.join('、')
+  diagnostic(message)
+  emit({ phase, percent: 100, message, level: 'success' })
   return { ok: true }
 }
 

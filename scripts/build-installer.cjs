@@ -1,5 +1,4 @@
-const { mkdtemp, rm, readFile, writeFile } = require('node:fs/promises')
-const { tmpdir } = require('node:os')
+const { mkdir, mkdtemp, rm, readFile, writeFile } = require('node:fs/promises')
 const { join, resolve } = require('node:path')
 const { DEFAULT_CONFIG } = require('../out/ci/shared/types')
 const m = require('../out/ci/main/pack/materials')
@@ -18,20 +17,10 @@ async function main() {
     packageType: process.platform === 'win32' ? 'windows-exe' : 'fangde-deb',
     outputDir: resolve('out/installers')
   }
-  const dir = await mkdtemp(join(tmpdir(), 'dsh-ci-'))
-  const progress = () => {}
+  await mkdir(c.outputDir, { recursive: true })
+  const dir = await mkdtemp(join(c.outputDir, '.dsh-'))
   try {
-    console.log('Downloading DSH and portable runtimes')
-    await m.fetchDsh(c.dshVersion, dir, progress)
-    const node = await m.fetchNodeRuntime(c.nodePackages, process.platform, dir, progress)
-    await m.fetchPnpm(c.pnpmVersion, dir, progress)
-    const build = await m.checkPythonVersion(c.pythonVersion)
-    const python = await m.fetchPython(c.pythonVersion, build, dir, progress)
-    await m.extractNode(dir, node)
-    await m.extractPnpm(dir)
-    await m.extractPython(c.pythonVersion, dir, python)
-    await m.writeRuntimeManifest(dir, c)
-    await m.installDsh(dir, console.log)
+    await m.prepareMaterials(dir, c, console.log, () => {})
     await assembleApp(dir, c, console.log, process.cwd())
     if (process.platform === 'linux') {
       const file = join(dir, 'package.json')

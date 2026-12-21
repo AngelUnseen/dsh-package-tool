@@ -19,7 +19,8 @@ if (process.platform === 'win32') {
 process.noAsar = true
 process.once('message', async ({ stagingDir, config }: { stagingDir: string; config: PackConfig }) => {
   try {
-    const outputs = await buildInstaller(stagingDir, config, (message) => process.send?.({ message }))
+    const outputs = await buildInstaller(stagingDir, config, (message) => process.send?.({ message }),
+      (phase) => process.send?.({ phase }))
     process.send?.({ outputs })
   } catch (error) {
     process.send?.({ error: error instanceof Error ? error.message : String(error) })
