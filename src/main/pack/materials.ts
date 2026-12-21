@@ -1,9 +1,9 @@
-import type { PackConfig } from '../../shared/types'
+import type { PackConfig, PackageType } from '../../shared/types'
 import { cached, digest, key, timed } from './cache'
 import { spawn } from 'node:child_process'
 import { existsSync, createWriteStream } from 'node:fs'
-import { copyFile, stat, readdir, mkdir, writeFile, appendFile, symlink, unlink } from 'node:fs/promises'
-import { join, dirname, extname } from 'node:path'
+import { copyFile, stat, readdir, mkdir, writeFile, rm, symlink } from 'node:fs/promises'
+import { join, dirname, extname, basename } from 'node:path'
 import { createHash } from 'node:crypto'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
@@ -13,6 +13,7 @@ import {
   DSH_REGISTRY,
   NODE_MIRROR
 } from '../../shared/constants'
+import { getRelease, pythonArchive, targetWheels, type RuntimeTarget } from '../../shared/releases'
 
 export type LogFn = (message: string) => void
 
@@ -69,7 +70,7 @@ async function downloadFile(url: string, dest: string, progress: Progress, check
     }
   }, createWriteStream(dest))
   if (!received || (total && received !== total)) throw new Error('下载不完整 ' + url)
-  if (checksum && hash.digest('hex') !== checksum) throw new Error('Python 下载校验失败')
+  if (checksum && hash.digest('hex') !== checksum) throw new Error('下载校验失败：' + basename(url))
   progress(received, received)
 }
 
@@ -119,57 +120,52 @@ export async function extractPnpm(staging: string) {
   await writeFile(join(bin, win ? 'pnpm.cmd' : 'pnpm'), wrapper, { mode: 0o755 })
 }
 
-interface PythonBuild {
-  url: string
-  sha256?: string
-}
-
-async function resolvePythonBuild(version: string): Promise<PythonBuild> {
-  if (process.platform === 'win32') {
-    return { url: 'https://www.python.org/ftp/python/' + version + '/python-' + version + '-embed-amd64.zip' }
-  }
-  const key = 'cpython-' + version + '-linux-x86_64-gnu'
-  const response = await fetch('https://raw.githubusercontent.com/astral-sh/uv/main/crates/uv-python-managed/download-metadata.json')
-  if (!response.ok) throw new Error('读取 Python 发行清单失败 HTTP ' + response.status)
-  const builds = await response.json() as Record<string, { url: string; sha256: string }>
-  const build = builds[key]
-  if (!build?.sha256 || !build.url.startsWith('https://github.com/astral-sh/python-build-standalone/releases/download/')) {
-    throw new Error('未找到可移植 Python ' + key)
-  }
-  return build
-}
-
+/**
+ * 解压官方 python-build-standalone 的 install_only_stripped 归档。
+ * 归档顶层目录即 python/，解压到 dependencies 后得到 dependencies/python/，
+ * 与 DSH 的 workspaceDependencyPaths 约定一致。
+ */
 export async function extractPython(version: string, staging: string, archive: string) {
-  const win = process.platform === 'win32'
-  const dir = join(staging, 'resources', 'primary-runtime', 'dependencies', 'python')
-  await mkdir(dir, { recursive: true })
-  if (win) {
-    await run(tarCommand(), ['-xf', archive, '-C', dir], staging)
-    await mkdir(join(dir, 'Lib', 'site-packages'), { recursive: true })
-    const tag = version.split('.').slice(0, 2).join('')
-    await appendFile(join(dir, 'python' + tag + '._pth'), '\nLib/site-packages\n')
-    if (!existsSync(join(dir, 'python.exe'))) throw new Error('Python 运行时缺失')
-    return
+  const dependencies = join(staging, 'resources', 'primary-runtime', 'dependencies')
+  const dir = join(dependencies, 'python')
+  await mkdir(dependencies, { recursive: true })
+  await run(tarCommand(), ['-xf', archive, '-C', dependencies], staging)
+  const tag = version.split('.').slice(0, 2).join('.')
+  const interpreter = process.platform === 'win32' ? join(dir, 'python.exe') : join(dir, 'bin', 'python' + tag)
+  if (!existsSync(interpreter)) throw new Error('Python 运行时缺失：' + interpreter)
+  if (process.platform !== 'win32') {
+    const bin = join(dir, 'bin')
+    for (const alias of ['python', 'python3']) {
+      const file = join(bin, alias)
+      await rm(file, { force: true })
+      await symlink('python' + tag, file)
+    }
   }
-  await run(tarCommand(), ['-xf', archive, '-C', dir, '--strip-components=1'], staging)
-  const interpreter = 'python' + version.split('.').slice(0, 2).join('.')
-  if (!existsSync(join(dir, 'bin', interpreter))) throw new Error('Python 运行时缺失')
-  for (const alias of ['python', 'python3']) {
-    const file = join(dir, 'bin', alias)
-    await unlink(file)
-    await symlink(interpreter, file)
+}
+
+/** wheel 是标准 zip，用随包 Python 的 zipfile 模块解压到 site-packages，跨平台一致 */
+export async function installPythonWheels(version: string, staging: string, wheels: string[]) {
+  const dir = join(staging, 'resources', 'primary-runtime', 'dependencies', 'python')
+  const tag = version.split('.').slice(0, 2).join('.')
+  const sitePackages = join(dir, ...(process.platform === 'win32' ? ['Lib'] : ['lib', 'python' + tag]), 'site-packages')
+  await mkdir(sitePackages, { recursive: true })
+  const python = join(dir, ...(process.platform === 'win32' ? ['python.exe'] : ['bin', 'python' + tag]))
+  for (const wheel of wheels) {
+    await run(python, ['-I', '-B', '-m', 'zipfile', '-e', wheel, sitePackages], staging)
   }
 }
 
 export async function writeRuntimeManifest(staging: string, config: PackConfig) {
+  const release = getRelease(config.dshVersion)
   const manifest = {
     desktopVersion: config.dshVersion,
     platform: process.platform,
     arch: 'x64',
-    node: config.nodePackages,
-    pnpm: config.pnpmVersion,
-    python: config.pythonVersion,
-    pythonPackages: {}
+    node: release.node,
+    pnpm: release.pnpm,
+    python: release.python,
+    // 与官方 lock.json 的 pythonPackages 一致，agent 的 load_workspace_dependencies 据此暴露预装库
+    pythonPackages: release.pythonPackages
   }
   await writeFile(join(staging, 'resources', 'primary-runtime', 'runtime.json'), JSON.stringify(manifest, null, 2))
 }
@@ -207,8 +203,13 @@ export async function prepareDependencies(dir: string, log: LogFn, onMiss?: () =
 export async function prepareMaterials(dir: string, config: PackConfig, log: LogFn, phase: (name: string) => void,
   progress: Progress = () => {}) {
   const win = process.platform === 'win32'
-  const node = 'node-v' + config.nodePackages + (win ? '-win-x64.zip' : '-linux-x64.tar.xz')
-  const py = config.pythonVersion
+  const packageType: PackageType = win ? 'windows-exe' : 'fangde-deb'
+  const release = getRelease(config.dshVersion)
+  const target: RuntimeTarget = release.targets[packageType]
+  const wheels = targetWheels(release, packageType)
+  const node = 'node-v' + release.node + (win ? '-win-x64.zip' : '-linux-x64.tar.xz')
+  const pythonFile = 'python-' + release.python + '-install_only_stripped.tar.gz'
+  const expected = 4 + wheels.length
   const download = join(dir, '_download')
   await mkdir(download, { recursive: true })
   const sizes = new Map<string, [number, number | undefined]>()
@@ -218,7 +219,7 @@ export async function prepareMaterials(dir: string, config: PackConfig, log: Log
         sizes.set(name, [received, total])
         const all = [...sizes.values()]
         progress(all.reduce((sum, item) => sum + item[0], 0),
-          all.length === 4 && all.every(item => item[1]) ? all.reduce((sum, item) => sum + item[1]!, 0) : undefined)
+          sizes.size === expected && all.every(item => item[1]) ? all.reduce((sum, item) => sum + item[1]!, 0) : undefined)
       }
       const source = await cached(name + ':' + url, path => {
         phase('download')
@@ -231,31 +232,33 @@ export async function prepareMaterials(dir: string, config: PackConfig, log: Log
       return dest
     })
   }
-  async function python() {
-    const build = await resolvePythonBuild(py)
-    const file = win ? 'python-' + py + '-embed-amd64.zip' : 'python.tar.gz'
-    const mirror = process.env.DSH_PYTHON_MIRROR
-    const checksum = process.env.DSH_PYTHON_SHA256
-    if (win && mirror?.startsWith('https://') && checksum && /^[a-f0-9]{64}$/i.test(checksum)) {
+  phase('materials')
+  const nodeReady = get('Node.js', node, NODE_MIRROR + 'v' + release.node + '/' + node)
+    .then(path => timed(log, '解压 Node.js', () => extractNode(dir, path)))
+  const pythonReady = (async () => {
+    const build = pythonArchive(release, target)
+    let archive: string | undefined
+    for (const url of build.urls) {
       try {
-        return await get('Python', file, new URL(py + '/' + file, mirror.replace(/\/?$/, '/')).href, checksum.toLowerCase())
-      } catch {
-        log('Python 镜像不可用，回退到官方源')
+        archive = await get('Python', pythonFile, url, build.sha256)
+        break
+      } catch (error) {
+        log('Python 源不可用，尝试下一个：' + String(error instanceof Error ? error.message : error))
       }
     }
-    return get('Python', file, build.url, win ? checksum?.toLowerCase() : build.sha256)
-  }
-  phase('materials')
-  // 等所有并行写入结束后才允许调用方删除工作目录。
-  const nodeReady = get('Node.js', node, NODE_MIRROR + 'v' + config.nodePackages + '/' + node)
-    .then(path => timed(log, '解压 Node.js', () => extractNode(dir, path)))
-  const pythonReady = python().then(path => timed(log, '解压 Python', () => extractPython(py, dir, path)))
+    if (!archive) throw new Error('Python 运行时下载失败：所有来源均不可用')
+    return timed(log, '解压 Python', () => extractPython(release.python, dir, archive!))
+  })()
   const dshReady = get('DSH', 'dsh.tgz', DSH_REGISTRY + '/' + DSH_PACKAGE + '/-/dsh-' + config.dshVersion + '.tgz')
-  const pnpmDownload = get('pnpm', 'pnpm.tgz', pnpmUrl(config.pnpmVersion))
+  const pnpmDownload = get('pnpm', 'pnpm.tgz', pnpmUrl(release.pnpm))
+  const wheelsReady = Promise.all([
+    pythonReady,
+    ...wheels.map(wheel => get('wheel:' + basename(new URL(wheel.url).pathname), basename(new URL(wheel.url).pathname), wheel.url, wheel.sha256))
+  ]).then(([, ...files]) => timed(log, '预装 Python 库', () => installPythonWheels(release.python, dir, files as string[])))
   // pnpm 会在 Node 的 bin 中写入启动脚本，需等待 Node 解压完毕。
   const pnpmReady = Promise.all([nodeReady, pnpmDownload])
     .then(() => timed(log, '解压 pnpm', () => extractPnpm(dir)))
-  const results = await Promise.allSettled([nodeReady, pythonReady, dshReady, pnpmDownload, pnpmReady])
+  const results = await Promise.allSettled([nodeReady, pythonReady, dshReady, pnpmDownload, pnpmReady, wheelsReady])
   for (const result of results) if (result.status === 'rejected') throw result.reason
   phase('extract-runtime')
   await writeRuntimeManifest(dir, config)

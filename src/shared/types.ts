@@ -1,3 +1,5 @@
+import { DEFAULT_RELEASE } from './releases'
+
 /** windows-exe = NSIS x64；fangde-deb = electron-builder linux + deb + x64 */
 export type PackageType = 'windows-exe' | 'fangde-deb'
 
@@ -47,17 +49,17 @@ export interface PackProgress {
 
 export const DEFAULT_CONFIG: PackConfig = {
   productVersion: '',
-  dshVersion: '0.2.2-rc.5',
+  dshVersion: DEFAULT_RELEASE.dshVersion,
   authBaseUrl: 'http://10.20.8.15:8080',
   authMethod: 'dshhub',
-  nodePackages: '24.9.0',
+  nodePackages: DEFAULT_RELEASE.node,
   pluginTargets: 'dsh-mcp-connector',
   profile: 'pmx',
   compressionMode: 'normal',
   packageType: 'windows-exe',
   outputDir: 'D:\\pack-output',
-  pnpmVersion: '11.28.5',
-  pythonVersion: '3.13.8'
+  pnpmVersion: DEFAULT_RELEASE.pnpm,
+  pythonVersion: DEFAULT_RELEASE.python
 }
 
 export interface CacheItem {

@@ -90,7 +90,7 @@ export async function buildInstaller(
         defaultArch: 'x64',
         directories: { output: workOutput },
         files: [
-          'main.js', 'runtime.cjs', 'workspace-picker.cjs', 'password-store.cjs', 'index.html', 'login.html', 'login-preload.js', 'workspace-preload.js', 'icon.png', 'app-config.json',
+          'main.js', 'runtime.cjs', 'workspace-picker.cjs', 'password-store.cjs', 'shortcuts-store.cjs', 'shortcuts-protocol.cjs', 'index.html', 'login.html', 'login-preload.js', 'workspace-preload.js', 'icon.png', 'app-config.json',
           {
             from: 'resources/node_modules',
             to: 'dsh/node_modules',
@@ -251,8 +251,8 @@ export async function adaptWorkspacePicker(dir: string, log: LogFn) {
 // 归档规则、Electron 版本或运行时加工逻辑改变时同步更新版本。
 export async function snapshotId(dir: string, dependencies: string, windows = true) {
   const inputs = [
-    'package.json', 'main.js', 'runtime.cjs', 'workspace-picker.cjs', 'index.html', 'login.html', 'login-preload.js',
-    'workspace-preload.js', 'password-store.cjs', 'icon.png', 'icon.ico', 'tray.ico', 'app-config.json', 'plugin-launcher.js',
+    'package.json', 'main.js', 'runtime.cjs', 'workspace-picker.cjs', 'password-store.cjs', 'shortcuts-store.cjs', 'shortcuts-protocol.cjs', 'index.html', 'login.html', 'login-preload.js',
+    'workspace-preload.js', 'icon.png', 'icon.ico', 'tray.ico', 'app-config.json', 'plugin-launcher.js',
     'resources/primary-runtime/runtime.json',
     ...(await readdir(join(dir, '_download'))).sort().map(file => '_download/' + file)
   ]

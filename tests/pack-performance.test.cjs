@@ -15,6 +15,7 @@ require.extensions['.ts'] = (module, file) => {
 const cache = require('../src/main/pack/cache')
 const materials = require('../src/main/pack/materials')
 const { DEFAULT_CONFIG } = require('../src/shared/types')
+const releases = require('../src/shared/releases')
 const { snapshotId } = require('../src/main/pack/builder')
 const quiet = () => {}
 
@@ -64,6 +65,28 @@ test('预构建应用只在模板、配置、物料与依赖一致时复用', as
   }
 })
 
+test('模板应用的本地 require 模块都进入打包白名单与缓存键', async () => {
+  const appDir = join(__dirname, '../templates/app')
+  const nodeFs = require('node:fs')
+  const builderSrc = nodeFs.readFileSync(join(__dirname, '../src/main/pack/builder.ts'), 'utf8')
+  const seen = new Set()
+  const queue = ['main.js']
+  while (queue.length) {
+    const name = queue.shift()
+    if (seen.has(name)) continue
+    seen.add(name)
+    // app-config.json 等由打包时生成，不在模板目录，无需继续递归。
+    const source = join(appDir, name)
+    if (!nodeFs.existsSync(source)) continue
+    const code = nodeFs.readFileSync(source, 'utf8')
+    for (const match of code.matchAll(/require\(['"]\.\/([^'"]+)['"]\)/g)) queue.push(match[1])
+  }
+  assert.ok(seen.size >= 5, '应解析出 main.js 的本地依赖链')
+  for (const name of seen) {
+    assert.ok(builderSrc.includes(`'${name}'`), `${name} 未加入 builder.ts 的 files 白名单或 snapshotId 输入`)
+  }
+})
+
 test('四路并行，失败后等待所有写入结束', async t => {
   if (process.platform !== 'win32') return t.skip('Windows 下载源')
   const root = await fixture(t)
@@ -77,13 +100,15 @@ test('四路并行，失败后等待所有写入结束', async t => {
   })
   await assert.rejects(materials.prepareMaterials(root, DEFAULT_CONFIG, quiet, quiet), /404/)
   assert.equal(active, 0)
-  assert.equal(max, 4)
+  const expected = 4 + releases.targetWheels(releases.DEFAULT_RELEASE, 'windows-exe').length
+  assert.equal(max, expected)
 })
 
 test('本地小型归档首次解压和离线复用结果一致', async t => {
   if (process.platform !== 'win32') return t.skip('Windows 运行时布局')
   const root = await fixture(t)
-  const files = ['node/node.exe', 'package/bin/pnpm.mjs', 'python.exe', 'python313._pth']
+  // 归档布局对齐官方：顶层 python/ 目录，Node 与 pnpm 各带一层待剥离目录。
+  const files = ['node/node.exe', 'package/bin/pnpm.mjs', 'python/python.exe']
   for (const file of files) {
     await fs.mkdir(require('node:path').dirname(join(root, file)), { recursive: true })
     await fs.writeFile(join(root, file), file)
@@ -91,11 +116,23 @@ test('本地小型归档首次解压和离线复用结果一致', async t => {
   const tar = join(root, 'fixture.tar')
   await materials.archiveTree(root, tar, ...files)
   const data = await fs.readFile(tar)
+  const hash = require('node:crypto').createHash('sha256').update(data).digest('hex')
+  // 用夹具覆盖官方物料：Python 摘要按夹具计算、wheel 清单置空，避免下载真实预装库。
+  const base = releases.DEFAULT_RELEASE
+  const testRelease = {
+    ...base,
+    targets: {
+      'windows-exe': { ...base.targets['windows-exe'], wheels: [], pythonSha256: hash },
+      'fangde-deb': { ...base.targets['fangde-deb'], wheels: [], pythonSha256: hash }
+    },
+    commonWheels: []
+  }
+  t.mock.method(releases, 'getRelease', () => testRelease)
   // 卡住 Python 下载，只有 Node.js 解压完成后才放行，防止退回全量下载屏障。
   let releasePython
   const waiting = new Promise(resolve => { releasePython = resolve })
   const fetch = t.mock.method(global, 'fetch', async url => {
-    if (String(url).includes('python-')) {
+    if (String(url).includes('cpython-')) {
       await new Promise((resolve, reject) => {
         const timeout = setTimeout(() => reject(Error('Node.js 解压未提前开始')), 5000)
         waiting.then(() => { clearTimeout(timeout); resolve() })
@@ -111,7 +148,7 @@ test('本地小型归档首次解压和离线复用结果一致', async t => {
     const deps = join(dir, 'resources/primary-runtime/dependencies')
     assert.equal(await fs.readFile(join(deps, 'node/bin/node.exe'), 'utf8'), 'node/node.exe')
     assert.match(await fs.readFile(join(deps, 'node/bin/pnpm.cmd'), 'utf8'), /pnpm.mjs/)
-    assert.match(await fs.readFile(join(deps, 'python/python313._pth'), 'utf8'), /site-packages/)
+    assert.equal(await fs.readFile(join(deps, 'python/python.exe'), 'utf8'), 'python/python.exe')
     assert.equal(fetch.mock.callCount(), 4)
   }
 })

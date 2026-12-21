@@ -235,7 +235,11 @@ body {
 }
 .select-option:hover, .select-option:focus-visible { background: var(--brand-soft); color: var(--brand); outline: none; }
 .select-option.selected { background: var(--brand-soft); color: var(--brand); font-weight: 620; }
+.select-option-text { display: flex; flex-direction: column; gap: 2px; }
+.select-option-detail { font-size: 11px; font-weight: 400; color: var(--ink-3); }
+.select-option.selected .select-option-detail { color: var(--brand); }
 .input-mono { font-family: var(--mono); font-size: 12.5px; }
+.input[readonly] { background: var(--surface-2, var(--brand-soft)); color: var(--ink-2, var(--ink)); cursor: default; }
 .field.error .input, .field.error .textarea, .field.error .select-trigger { border-color: var(--danger); box-shadow: 0 0 0 3px oklch(56% 0.185 25 / 0.14); }
 .field .err-msg { display: none; font-size: 11px; color: var(--danger); font-weight: 550; }
 .field.error .err-msg { display: block; }

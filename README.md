@@ -15,9 +15,11 @@
 
 - Electron 30 + electron-vite + React 18 + TypeScript 5.7
 - electron-builder 生成安装包；resedit 写 Windows 图标与版本信息
-- Node.js ≥ 24.9.0（生成应用内置，主进程以 Electron Node 模式读取 ASAR）
-- pnpm 11（随包携带，由随包 Node 执行）
-- Python 3.13（Windows 嵌入包 / Linux python-build-standalone，随包携带）
+- Node.js 24.21.0（生成应用内置，主进程以 Electron Node 模式读取 ASAR）
+- pnpm 11.28.5（随包携带，由随包 Node 执行）
+- Python 3.12.14（python-build-standalone 完整发行版，预装 13 个库，随包携带）
+
+以上运行时版本由 dsh 版本决定，在 `src/shared/releases.ts` 统一登记，UI 只读联动。
 
 ## 前置依赖
 
@@ -53,4 +55,4 @@ scripts/         打包工具自身的构建与测试脚本
 tests/           单元测试（node:test）
 ```
 
-打包参数、两大平台的打包与安装细节、实施阶段与当前参数状态，见 [PACKAGING.md](PACKAGING.md)。
+打包缓存、参数与两大平台的打包、安装细节，见 [运维文档.md](运维文档.md)。

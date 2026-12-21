@@ -3,7 +3,8 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { DEFAULT_CONFIG, type AuthMethod, type PackConfig, type PackProgress } from '../shared/types'
-import { AUTH_METHODS, NODE_MIN_VERSION, VERSION_RE, validAuthBaseUrl, validProfile, atLeastVersion } from '../shared/constants'
+import { AUTH_METHODS, VERSION_RE, validAuthBaseUrl, validProfile } from '../shared/constants'
+import { DEFAULT_RELEASE, findRelease } from '../shared/releases'
 import { prepareMaterials } from './pack/materials'
 import { packProgress } from './pack/progress'
 import { manageCaches } from './pack/manage-caches'
@@ -56,6 +57,20 @@ function normalizeConfig(input: unknown, loading = false): PackConfig {
       (config as unknown as Record<string, string>)[key] = ''
     }
   }
+  // 运行时三件套由 dsh 版本注册表决定，忽略 IPC/旧配置里带上来的值，防止伪造或过期。
+  const release = findRelease(config.dshVersion)
+  if (release) {
+    config.nodePackages = release.node
+    config.pnpmVersion = release.pnpm
+    config.pythonVersion = release.python
+  } else if (loading) {
+    // 旧配置引用了注册表里没有的版本时，整体回落到默认版本。
+    config.dshVersion = DEFAULT_RELEASE.dshVersion
+    config.nodePackages = DEFAULT_RELEASE.node
+    config.pnpmVersion = DEFAULT_RELEASE.pnpm
+    config.pythonVersion = DEFAULT_RELEASE.python
+  }
+  // 非加载场景下的非法版本留给 validate() 给出明确提示。
   // 旧配置迁移：只有 loginUrl/authUrl 时，从鉴权接口推导鉴权根地址。
   if (loading && !Object.hasOwn(raw, 'authBaseUrl')) {
     for (const legacy of [raw.authUrl, raw.loginUrl]) {
@@ -78,13 +93,10 @@ async function saveConfig(config: PackConfig) {
 
 function validate(config: PackConfig): string | null {
   if (!VERSION_RE.test(config.productVersion)) return '请填写有效的应用版本，例如 1.0.0'
-  if (!config.dshVersion.trim()) return '请填写 dsh 版本'
+  if (!findRelease(config.dshVersion)) return '请选择有效的 dsh 版本'
   if (!config.authBaseUrl.trim()) return '请填写内网鉴权地址'
   if (!AUTH_METHODS.some((m) => m.id === config.authMethod)) return '请选择有效的鉴权方式'
   if (!validProfile(config.profile)) return '请填写有效的 profile 目录名'
-  if (!config.nodePackages.trim()) return '请填写 Node.js 版本'
-  if (!atLeastVersion(config.nodePackages, NODE_MIN_VERSION)) return `Node.js 版本需 ≥ ${NODE_MIN_VERSION}`
-  if (![config.dshVersion, config.nodePackages, config.pnpmVersion, config.pythonVersion].every(v => VERSION_RE.test(v))) return '请填写有效的版本号'
   if (!useDocker(config.packageType) && (config.packageType === 'windows-exe' ? 'win32' : 'linux') !== process.platform) {
     return config.packageType === 'windows-exe' ? '请在 Windows 上制作 Windows 安装包。' : '请在 Linux 或装有 Docker Desktop 的 Windows 上制作方德安装包。'
   }

@@ -4,6 +4,7 @@ import { DEFAULT_CONFIG, INSTALLER_SUFFIX, installerPreview, type AuthMethod, ty
 import { CacheDialog } from './CacheDialog'
 import { Changelog } from './Changelog'
 import { AUTH_METHODS, NODE_MIN_VERSION, VERSION_RE, validAuthBaseUrl, validProfile, atLeastVersion } from '../../shared/constants'
+import { findRelease, releaseOptions } from '../../shared/releases'
 
 /* ------------------------------------------------------------------ */
 /* 常量                                                                 */
@@ -182,10 +183,10 @@ function IconChevron() {
 }
 
 function SelectField({ name, label, value, options, onChange }: {
-  name: 'authMethod'
+  name: 'authMethod' | 'dshVersion'
   label: string
   value: string
-  options: Array<{ value: string; label: string }>
+  options: Array<{ value: string; label: string; detail?: string }>
   onChange: (value: string) => void
 }) {
   const [open, setOpen] = useState(false)
@@ -268,7 +269,10 @@ function SelectField({ name, label, value, options, onChange }: {
                   setOpen(false)
                 }}
               >
-                <span>{opt.label}</span>
+                <span className="select-option-text">
+                  <span>{opt.label}</span>
+                  {opt.detail && <span className="select-option-detail">{opt.detail}</span>}
+                </span>
               </button>
             ))}
           </div>
@@ -304,6 +308,26 @@ export default function App() {
 
   const update = useCallback(<K extends keyof PackConfig>(key: K, value: PackConfig[K]) => {
     setConfig((prev) => ({ ...prev, [key]: value }))
+  }, [])
+
+  // dsh 版本决定运行时三件套；切换版本时按注册表联动填充，字段本身只读。
+  const selectRelease = useCallback((version: string) => {
+    const release = findRelease(version)
+    if (!release) return
+    setConfig((prev) => ({
+      ...prev,
+      dshVersion: release.dshVersion,
+      nodePackages: release.node,
+      pnpmVersion: release.pnpm,
+      pythonVersion: release.python
+    }))
+    setChecks((prev) => ({
+      ...prev,
+      dshVersion: 'checked',
+      nodePackages: 'checked',
+      pnpmVersion: 'checked',
+      pythonVersion: 'checked'
+    }))
   }, [])
 
   const appendLog = useCallback((level: LogLevel, msg: string) => {
@@ -342,7 +366,18 @@ export default function App() {
 
   useEffect(() => {
     window.packApi.loadConfig().then((saved) => {
-      if (saved) setConfig((prev) => ({ ...prev, ...saved }))
+      if (!saved) return
+      const release = findRelease(saved.dshVersion)
+      setConfig((prev) => ({
+        ...prev,
+        ...saved,
+        ...(release ? {
+          dshVersion: release.dshVersion,
+          nodePackages: release.node,
+          pnpmVersion: release.pnpm,
+          pythonVersion: release.python
+        } : {})
+      }))
     })
     return window.packApi.onProgress(handleProgress)
   }, [handleProgress])
@@ -544,7 +579,13 @@ export default function App() {
                   })}
                 </div>
                 <div className="field-grid runtimes" style={{ marginTop: 16 }}>
-                  {textField('dshVersion', 'dsh 版本', '例如 0.2.2-rc.5')}
+                  <SelectField
+                    name="dshVersion"
+                    label="dsh 版本"
+                    value={config.dshVersion}
+                    options={releaseOptions()}
+                    onChange={selectRelease}
+                  />
                   {textField('productVersion', '应用版本', '例如 1.0.0')}
                   {textField('profile', 'profile', '例如 web')}
                 </div>
@@ -567,9 +608,9 @@ export default function App() {
               {/* 依赖与插件 */}
               <section className="section">
                 <div className="field-grid runtimes">
-                  {textField('nodePackages', 'Node.js 版本', '24.9.0', { mono: true })}
-                  {textField('pnpmVersion', 'pnpm 版本', '11.28.5', { mono: true })}
-                  {textField('pythonVersion', 'Python 版本', '3.13.8', { mono: true })}
+                  {textField('nodePackages', 'Node.js 版本', '', { mono: true, readOnly: true })}
+                  {textField('pnpmVersion', 'pnpm 版本', '', { mono: true, readOnly: true })}
+                  {textField('pythonVersion', 'Python 版本', '', { mono: true, readOnly: true })}
                   <div className="field full" data-field="pluginTargets">
                     <label>挂载插件</label>
                     <div className="tag-input" onClick={focusPluginInput}>
