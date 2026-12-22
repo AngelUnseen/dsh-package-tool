@@ -40,6 +40,7 @@ export async function assembleApp(stagingDir: string, config: PackConfig, log: L
       methods: method.methodsPath
     },
     profile: config.profile,
+    npmRegistry: config.npmRegistry,
     pluginTargets: config.pluginTargets,
     dshVersion: config.dshVersion,
     nodeVersion: config.nodePackages,

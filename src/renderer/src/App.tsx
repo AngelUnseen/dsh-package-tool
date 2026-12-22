@@ -3,7 +3,7 @@ import type { ClipboardEvent, KeyboardEvent, MouseEvent as ReactMouseEvent, Reac
 import { DEFAULT_CONFIG, INSTALLER_SUFFIX, installerPreview, type AuthMethod, type PackConfig, type PackProgress, type PackageType } from '../../shared/types'
 import { CacheDialog } from './CacheDialog'
 import { Changelog } from './Changelog'
-import { AUTH_METHODS, NODE_MIN_VERSION, VERSION_RE, validAuthBaseUrl, validProfile, atLeastVersion } from '../../shared/constants'
+import { AUTH_METHODS, NODE_MIN_VERSION, VERSION_RE, validHttpBaseUrl, validProfile, atLeastVersion } from '../../shared/constants'
 import { findRelease, releaseOptions } from '../../shared/releases'
 
 /* ------------------------------------------------------------------ */
@@ -46,11 +46,12 @@ function duration(ms: number, running = false) {
   return minutes ? minutes + ' 分 ' + (seconds % 60) + ' 秒' : seconds + ' 秒'
 }
 
-const REQUIRED_FIELDS: StringConfigKey[] = [
+const VALIDATED_FIELDS: StringConfigKey[] = [
   'dshVersion',
   'productVersion',
   'profile',
   'authBaseUrl',
+  'npmRegistry',
   'nodePackages',
   'outputDir',
   'pnpmVersion',
@@ -61,6 +62,7 @@ const FIELD_ERRORS: Partial<Record<StringConfigKey, string>> = {
   dshVersion: '请填写 dsh 版本',
   productVersion: '请填写有效的应用版本，例如 1.0.0',
   profile: '请填写有效的 profile 目录名',
+  npmRegistry: '请填写 HTTP(S) 仓库地址，不含账号、密码或查询参数',
   authBaseUrl: '请填写有效的 http(s) 地址',
   nodePackages: `请填写 Node.js 版本（≥${NODE_MIN_VERSION}）`,
   outputDir: '请选择输出目录',
@@ -81,8 +83,10 @@ const TYPE_CARDS: Array<{ value: PackageType; title: string; sub: string; icon: 
 function isValidField(key: StringConfigKey, value: string): boolean {
   const v = value.trim()
   switch (key) {
+    case 'npmRegistry':
+      return !v || validHttpBaseUrl(v)
     case 'authBaseUrl':
-      return validAuthBaseUrl(v)
+      return validHttpBaseUrl(v)
     case 'dshVersion':
     case 'productVersion':
     case 'pnpmVersion':
@@ -410,7 +414,7 @@ export default function App() {
     }
   }
 
-  const invalidFields = REQUIRED_FIELDS.filter(key => !isValidField(key, config[key]))
+  const invalidFields = VALIDATED_FIELDS.filter(key => !isValidField(key, config[key]))
 
   const triggerShake = () => {
     setShake(false)
@@ -420,7 +424,7 @@ export default function App() {
 
   const startPack = async () => {
     if (packing) return
-    setChecks(Object.fromEntries(REQUIRED_FIELDS.map(key => [key, 'checked'])))
+    setChecks(Object.fromEntries(VALIDATED_FIELDS.map(key => [key, 'checked'])))
     if (!AUTH_METHODS.some(method => method.id === config.authMethod)) {
       triggerShake()
       showToast('请选择有效的鉴权方式')
@@ -611,6 +615,7 @@ export default function App() {
                   {textField('nodePackages', 'Node.js 版本', '', { mono: true, readOnly: true })}
                   {textField('pnpmVersion', 'pnpm 版本', '', { mono: true, readOnly: true })}
                   {textField('pythonVersion', 'Python 版本', '', { mono: true, readOnly: true })}
+                  {textField('npmRegistry', '运行时 npm 仓库', '留空使用本机配置，例如 https://npm.example.com/', { required: false })}
                   <div className="field full" data-field="pluginTargets">
                     <label>挂载插件</label>
                     <div className="tag-input" onClick={focusPluginInput}>

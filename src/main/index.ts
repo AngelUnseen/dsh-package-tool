@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { DEFAULT_CONFIG, type AuthMethod, type PackConfig, type PackProgress } from '../shared/types'
-import { AUTH_METHODS, VERSION_RE, validAuthBaseUrl, validProfile } from '../shared/constants'
+import { AUTH_METHODS, VERSION_RE, validHttpBaseUrl, validProfile } from '../shared/constants'
 import { DEFAULT_RELEASE, findRelease } from '../shared/releases'
 import { prepareMaterials } from './pack/materials'
 import { packProgress } from './pack/progress'
@@ -77,7 +77,7 @@ function normalizeConfig(input: unknown, loading = false): PackConfig {
       if (typeof legacy !== 'string') continue
       try {
         const { origin } = new URL(legacy)
-        if (!validAuthBaseUrl(origin)) continue
+        if (!validHttpBaseUrl(origin)) continue
         config.authBaseUrl = origin
         break
       } catch { /* 继续尝试下一个旧地址 */ }
@@ -96,12 +96,13 @@ function validate(config: PackConfig): string | null {
   if (!findRelease(config.dshVersion)) return '请选择有效的 dsh 版本'
   if (!config.authBaseUrl.trim()) return '请填写内网鉴权地址'
   if (!AUTH_METHODS.some((m) => m.id === config.authMethod)) return '请选择有效的鉴权方式'
+  if (config.npmRegistry && !validHttpBaseUrl(config.npmRegistry)) return '请填写有效的 HTTP(S) npm 仓库地址'
   if (!validProfile(config.profile)) return '请填写有效的 profile 目录名'
   if (!useDocker(config.packageType) && (config.packageType === 'windows-exe' ? 'win32' : 'linux') !== process.platform) {
     return config.packageType === 'windows-exe' ? '请在 Windows 上制作 Windows 安装包。' : '请在 Linux 或装有 Docker Desktop 的 Windows 上制作方德安装包。'
   }
   if (!config.outputDir.trim()) return '请选择输出目录'
-  if (!validAuthBaseUrl(config.authBaseUrl)) return '请填写有效的 HTTP(S) 鉴权地址'
+  if (!validHttpBaseUrl(config.authBaseUrl)) return '请填写有效的 HTTP(S) 鉴权地址'
   return null
 }
 

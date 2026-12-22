@@ -5,13 +5,55 @@ const path = require('node:path')
 const os = require('node:os')
 
 // runtime.cjs 顶部依赖同目录的 app-config.json，沿用复制模板到临时目录的加载方式。
-async function loadInTemp(t) {
+async function loadRuntime(t, config = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'dsh-plugin-targets-'))
   t.after(() => fs.rm(root, { recursive: true, force: true }))
   await fs.copyFile(path.join(__dirname, '../templates/app/runtime.cjs'), path.join(root, 'runtime.cjs'))
-  await fs.writeFile(path.join(root, 'app-config.json'), '{}')
-  return require(path.join(root, 'runtime.cjs')).parsePluginTargets
+  await fs.writeFile(path.join(root, 'app-config.json'), JSON.stringify(config))
+  const create = require(path.join(root, 'runtime.cjs'))
+  return { create, root }
 }
+
+async function loadInTemp(t) {
+  return (await loadRuntime(t)).create.parsePluginTargets
+}
+
+test('运行时仓库覆盖大小写混合的本机配置，npm 和 pnpm 共用私有文件', async t => {
+  const npmRegistry = 'http://localhost:8080/npm/'
+  const { create, root } = await loadRuntime(t, { npmRegistry })
+  const env = create(root, root, () => {}).childEnv({
+    NPM_CONFIG_REGISTRY: 'https://old.invalid/',
+    Pnpm_Config_UserConfig: 'old',
+    'npm_config_@team:registry': 'https://old.invalid/'
+  })
+  assert.equal(env.NPM_CONFIG_REGISTRY, undefined)
+  assert.equal(env.Pnpm_Config_UserConfig, undefined)
+  assert.equal(env['npm_config_@team:registry'], undefined)
+  assert.equal(env.npm_config_registry, npmRegistry)
+  assert.equal(env.pnpm_config_registry, npmRegistry)
+  assert.equal(env.npm_config_userconfig, env.pnpm_config_npmrc_auth_file)
+  assert.equal(await fs.readFile(env.npm_config_userconfig, 'utf8'), 'registry=' + npmRegistry + '\n')
+})
+
+test('旧配置与留空均沿用本机仓库', async t => {
+  for (const config of [{}, { npmRegistry: ' ' }]) {
+    const { create, root } = await loadRuntime(t, config)
+    const env = create(root, root, () => {}).childEnv({ npm_config_registry: 'local', pnpm_config_registry: 'local' })
+    assert.equal(env.npm_config_registry, 'local')
+    assert.equal(env.pnpm_config_registry, 'local')
+    await assert.rejects(fs.stat(path.join(root, 'npm')), { code: 'ENOENT' })
+  }
+})
+
+test('指定仓库的插件不影响默认仓库的其他插件', async t => {
+  const { create } = await loadRuntime(t)
+  const targets = 'a,b --registry https://other/,c'
+  assert.deepEqual(create.pluginBatches(targets, 'https://default/'), [
+    { packages: ['a', 'c'], registryFlags: ['--registry=https://default/'] },
+    { packages: ['b'], registryFlags: ['--registry=https://other/'] }
+  ])
+  assert.deepEqual(create.pluginBatches(targets, ''), [create.parsePluginTargets(targets)])
+})
 
 test('插件目标拆分为包名与独立 registry 参数', async t => {
   const parsePluginTargets = await loadInTemp(t)

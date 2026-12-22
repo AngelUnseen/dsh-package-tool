@@ -35,6 +35,20 @@ function parsePluginTargets(raw) {
   }
 }
 
+function pluginBatches(raw, registry) {
+  // 未设置默认仓库时保留旧版整批传参方式。
+  if (!registry) return [parsePluginTargets(raw)]
+  const groups = new Map()
+  for (const line of String(raw || '').split(/[\n,]/)) {
+    const { packages, registryFlags } = parsePluginTargets(line)
+    if (!packages.length) continue
+    const flag = registryFlags.at(-1) || '--registry=' + registry
+    if (!groups.has(flag)) groups.set(flag, { packages: [], registryFlags: [flag] })
+    groups.get(flag).packages.push(...packages)
+  }
+  return [...groups.values()]
+}
+
 // Electron 主进程与 DEB 无界面安装进程共用同一份运行环境和 profile 迁移逻辑。
 function createRuntime(packagedResources, dataDir, log) {
   const resourcesDir = path.join(__dirname, 'dsh')
@@ -48,9 +62,25 @@ function createRuntime(packagedResources, dataDir, log) {
   const dshHome = path.resolve(configuredHome.replace(/^~(?=$|[\\/])/, () => home))
   const legacyHome = path.join(dataDir, 'dsh-home')
   const dshLauncher = path.join(runtime, 'cli', 'plugin-launcher.js')
+  const registry = config.npmRegistry?.trim()
+  const npmrc = path.join(dataDir, 'npm', '.npmrc')
+  if (registry) {
+    fs.mkdirSync(path.dirname(npmrc), { recursive: true })
+    fs.writeFileSync(npmrc, 'registry=' + registry + '\n', { mode: 0o600 })
+  }
 
   function childEnv(extra = {}) {
     const env = { ...process.env, ...extra }
+    if (registry) {
+      // Windows 创建子进程时会合并大小写不同的同名变量。
+      for (const key of Object.keys(env)) {
+        if (/^p?npm_config_(registry|userconfig|npmrc_auth_file|@[^:]+:registry)$/i.test(key)) delete env[key]
+      }
+      env.npm_config_registry = registry
+      env.npm_config_userconfig = npmrc
+      env.pnpm_config_registry = registry
+      env.pnpm_config_npmrc_auth_file = npmrc
+    }
     env.DSH_HOME = dshHome
     env.DSH_RESOURCES_DIR = resourcesDir
     // 使用 Electron 的 Node 模式读取 app.asar 内的 ESM 和原生模块。
@@ -128,12 +158,18 @@ function createRuntime(packagedResources, dataDir, log) {
   }
 
   async function installPlugins() {
-    const { packages, registryFlags } = parsePluginTargets(config.pluginTargets)
-    if (!packages.length) {
+    const batches = pluginBatches(config.pluginTargets, registry)
+    const count = batches.reduce((sum, batch) => sum + batch.packages.length, 0)
+    if (!count) {
       log('未配置挂载插件。')
       return
     }
     await prepareProfile()
+    for (const batch of batches) await installBatch(batch)
+    log('插件挂载完成（' + count + ' 个）。')
+  }
+
+  async function installBatch({ packages, registryFlags }) {
     for (const name of packages) log('正在挂载插件：' + name)
     const args = ['plugin', '--profile', config.profile, 'add', ...packages, ...registryFlags]
     await new Promise((resolve, reject) => {
@@ -157,7 +193,6 @@ function createRuntime(packagedResources, dataDir, log) {
         }
       })
     })
-    log('插件挂载完成（' + packages.length + ' 个）。')
   }
 
   return { dshHome, dshLauncher, childEnv, prepareProfile, installPlugins }
@@ -165,3 +200,4 @@ function createRuntime(packagedResources, dataDir, log) {
 
 module.exports = createRuntime
 module.exports.parsePluginTargets = parsePluginTargets
+module.exports.pluginBatches = pluginBatches

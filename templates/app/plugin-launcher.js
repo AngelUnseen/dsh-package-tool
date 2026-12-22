@@ -16,6 +16,10 @@ async function main() {
     NODE_OPTIONS: '',
     NODE_PATH: ''
   }
+  // runCli 的包管理器子进程也使用当前 profile 的仓库配置。
+  for (const key of ['npm_config_registry', 'npm_config_userconfig', 'pnpm_config_registry', 'pnpm_config_npmrc_auth_file']) {
+    if (process.env[key]) env[key] = process.env[key]
+  }
   if (!fs.existsSync(pnpmCli)) throw new Error('随包 pnpm 缺失')
   const node = path.join(process.env.DSH_PRIMARY_RUNTIME, 'dependencies', 'node', 'bin',
     process.platform === 'win32' ? 'node.exe' : 'node')

@@ -38,7 +38,7 @@ export function getAuthMethod(id: AuthMethod): AuthMethodSpec {
 }
 
 /** 允许反代路径前缀，排除用户信息、查询参数和片段。 */
-export function validAuthBaseUrl(value: string): boolean {
+export function validHttpBaseUrl(value: string): boolean {
   if (!/^https?:\/\/[^/\\?#\s@]+(?:\/[^\\?#\s]*)?$/i.test(value)) return false
   try {
     const url = new URL(value)

@@ -14,6 +14,7 @@ export interface PackConfig {
   /** 鉴权方式 id，对应 AUTH_METHODS 中的一项 */
   authMethod: AuthMethod
   nodePackages: string
+  npmRegistry: string
   pluginTargets: string
   profile: string
   compressionMode: 'normal' | 'fast'
@@ -53,6 +54,7 @@ export const DEFAULT_CONFIG: PackConfig = {
   authBaseUrl: 'http://10.20.8.15:8080',
   authMethod: 'dshhub',
   nodePackages: DEFAULT_RELEASE.node,
+  npmRegistry: '',
   pluginTargets: 'dsh-mcp-connector',
   profile: 'pmx',
   compressionMode: 'normal',

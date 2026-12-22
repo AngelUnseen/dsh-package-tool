@@ -13,6 +13,18 @@ const sectionIcons: Record<Section, string> = {
 
 const releases: Release[] = [
   {
+    version: '0.3.4',
+    新功能: [
+      '打包时可指定 DSH 运行时 npm 仓库，留空沿用用户本机配置'
+    ],
+    优化: [
+      '指定仓库后，npm 和 pnpm 共用当前 profile 的独立配置，不修改用户的 .npmrc'
+    ],
+    修复: [
+      '配置运行时仓库后，单个插件的 --registry 参数只对该插件生效'
+    ]
+  },
+  {
     version: '0.3.3',
     新功能: [
       'dsh 版本改为下拉选择，Node.js、pnpm、Python 自动匹配对应版本'
