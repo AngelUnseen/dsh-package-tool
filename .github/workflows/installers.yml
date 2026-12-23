@@ -58,5 +58,5 @@ jobs:
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb xauth libgtk-3-0t64 libasound2t64 libgbm1 libnss3 postgresql-16 redis-server
+          sudo apt-get install -y xdg-user-dirs xvfb xauth libgtk-3-0t64 libasound2t64 libgbm1 libnss3 postgresql-16 redis-server
           dbus-run-session -- xvfb-run -a bash scripts/test-deb.sh ubuntu out/installers/*.deb

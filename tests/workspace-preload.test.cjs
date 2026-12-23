@@ -134,6 +134,7 @@ test('主进程菜单模板：应用含设置项，编辑发真实按键，设�
   assert.match(main, /关于 DeepSeek Harness/)
   assert.match(main, /\{ label: '设置…', click: openSettings \}/, '设置项应走 Web 端 settings.open 命令')
   assert.match(main, /开发者工具/, 'toggleDevTools 应保留')
+  assert.match(main, /label: '退出登录'/, '应用菜单应提供退出登录')
   assert.match(main, /\{ label: '退出', click: \(\) => app\.quit\(\) \}/)
   assert.doesNotMatch(main, /label: '切换全屏'/)
   assert.doesNotMatch(main, /label: '最小化'/)
@@ -157,6 +158,34 @@ test('主进程菜单模板：应用含设置项，编辑发真实按键，设�
   assert.match(main, /sendInputEvent\(\{ type: 'keyDown', keyCode, modifiers \}\)/)
   assert.match(main, /sendInputEvent\(\{ type: 'keyUp', keyCode, modifiers \}\)/)
   assert.doesNotMatch(main, /\{ label: '撤销', role: 'undo' \}/)
+})
+
+test('关于对话框对齐原生：覆盖层、版本号带 V、确定/关闭可退出', () => {
+  const main = readFileSync(require.resolve('../templates/app/main.js'), 'utf8')
+  const about = readFileSync(require.resolve('../templates/app/about.html'), 'utf8')
+  assert.match(main, /new WebContentsView\(/)
+  assert.match(main, /query: \{ detail: '版本 V' \+ version \}/)
+  assert.match(main, /ipcMain\.on\('about:close'/)
+  assert.match(about, /<title>关于 DeepSeek Harness<\/title>/)
+  assert.match(about, /<h1 id="title">DeepSeek Harness<\/h1>/)
+  assert.match(about, /<button id="ok"[^>]*>确定<\/button>/)
+  assert.match(about, /aboutApi\.close\(\)/)
+  assert.doesNotMatch(main, /dialog\.showMessageBox\(win,[\s\S]*?message: 'DeepSeek Harness'/)
+})
+
+test('退出登录清除凭据与企业登录态，重新登录后重载工作台', () => {
+  const main = readFileSync(require.resolve('../templates/app/main.js'), 'utf8')
+  const logout = main.slice(main.indexOf('async function logout()'), main.indexOf('// 渲染层登录页通过 IPC 提交'))
+  assert.ok(logout.length > 0, '应定义退出登录流程')
+  assert.match(logout, /clearCredentials\(\)/)
+  assert.match(logout, /authSession\.clearStorageData\(\)/)
+  assert.match(logout, /workspaceStale = true/)
+  assert.match(logout, /workspace\.loadURL\('about:blank'\)/)
+  assert.match(logout, /allowed = false/)
+  assert.match(logout, /await gate\.loadFile\(loginFile\)/)
+  // 重登后按去掉一次性 token 的本机地址重载工作台。
+  assert.match(main, /url\.searchParams\.delete\('token'\)/)
+  assert.match(main, /if \(workspaceStale\) \{\s*await navigate\(workspace, workspaceHomeUrl\(\), '本地工作台'\)/)
 })
 
 test('preload 暴露原生形状的 dshDesktop 快捷键桥', () => {

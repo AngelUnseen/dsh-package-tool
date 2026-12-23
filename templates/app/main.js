@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Tray, Menu, session, ipcMain, nativeTheme, safeStorage } = require('electron')
+const { app, BrowserWindow, Tray, Menu, session, ipcMain, nativeTheme, safeStorage, WebContentsView } = require('electron')
 const { spawn } = require('node:child_process')
 const netCore = require('node:net')
 const path = require('node:path')
@@ -53,6 +53,10 @@ let allowed = false
 let checking = false
 let warmup
 let authSession
+// 退出登录后工作台仍是上一个账号的页面，重新登录时需要按无 token 入口重载。
+let workspaceStale = false
+let aboutView
+let aboutParent
 const statusFile = path.join(__dirname, 'index.html')
 const statusUrl = require('node:url').pathToFileURL(statusFile).href
 const loginFile = path.join(__dirname, 'login.html')
@@ -324,6 +328,17 @@ function fatal(message) {
   showStatus(message + '。请退出托盘应用后重新启动。', true).catch(log)
 }
 
+// 去掉启动时一次性 token 的本机工作台地址；本机 Cookie 仍在，重登后可直接加载。
+function workspaceHomeUrl() {
+  try {
+    const url = new URL(workspaceUrl || webUrl)
+    url.searchParams.delete('token')
+    return url.href
+  } catch {
+    return webUrl + '/'
+  }
+}
+
 // 鉴权通过后的统一收尾：等待预热、放行工作台。
 async function finishAuth() {
   if (stopping || webError || allowed) return
@@ -331,9 +346,41 @@ async function finishAuth() {
   await showStatus('正在准备工作台…')
   await warmup
   if (stopping || webError) return
+  if (workspaceStale) {
+    await navigate(workspace, workspaceHomeUrl(), '本地工作台')
+    workspaceStale = false
+  }
   allowed = true
   gate.hide()
   if (!background) restore()
+}
+
+// 退出登录：清除本机保存的凭据和企业登录 Cookie，回到登录页，避免自动登录固定账号。
+async function logout() {
+  if (stopping || !allowed) return
+  closeAbout()
+  allowed = false
+  background = false
+  workspaceStale = true
+  loginError = ''
+  clearCredentials()
+  log('用户退出登录')
+  if (workspace && !workspace.isDestroyed()) {
+    workspace.setSkipTaskbar(true)
+    workspace.hide()
+    // 清空旧页面，避免上一个账号的工作台内容残留在窗口里。
+    workspace.loadURL('about:blank').catch(() => {})
+  }
+  gate.show()
+  await showStatus('正在退出登录…')
+  try {
+    await authSession.clearStorageData()
+  } catch (error) {
+    log('清除企业登录状态失败：' + error.message)
+  }
+  if (stopping) return
+  await gate.loadFile(loginFile)
+  gate.focus()
 }
 
 // 鉴权失败只更新登录窗口。所有重试共享同一个预热任务。
@@ -449,6 +496,89 @@ function restore() {
   if (!allowed && !checking && !webError) authorize().catch(log)
 }
 
+const aboutFile = path.join(__dirname, 'about.html')
+const aboutUrl = require('node:url').pathToFileURL(aboutFile).href
+
+// 关于对话框与原生桌面端一致：工作台标题栏下方覆盖一层圆角对话框，标题栏仍可操作。
+function layoutAbout() {
+  if (!aboutView || !aboutParent || aboutParent.isDestroyed()) return
+  const { width, height } = aboutParent.getContentBounds()
+  const top = 40
+  aboutView.setBounds({ x: 0, y: top, width, height: Math.max(0, height - top) })
+}
+
+function focusAbout() {
+  if (!aboutView || !aboutParent || aboutParent.isDestroyed() || !aboutParent.isFocused()) return
+  if (!aboutView.webContents.isDestroyed()) aboutView.webContents.focus()
+}
+
+function blockAboutInput(event) {
+  event.preventDefault()
+  if (aboutView && !aboutView.webContents.isDestroyed()) aboutView.webContents.focus()
+}
+
+function closeAbout() {
+  const view = aboutView
+  const parent = aboutParent
+  if (!view) return
+  aboutView = undefined
+  aboutParent = undefined
+  if (parent && !parent.isDestroyed()) {
+    parent.off('resize', layoutAbout)
+    parent.off('focus', focusAbout)
+    parent.off('closed', closeAbout)
+    parent.webContents.removeListener('before-input-event', blockAboutInput)
+    try { parent.contentView.removeChildView(view) } catch { /* 窗口可能已销毁 */ }
+  }
+  if (!view.webContents.isDestroyed()) view.webContents.close()
+}
+
+function showAboutDialog(win) {
+  if (stopping || !win || win.isDestroyed() || win.webContents.isDestroyed()) return
+  if (aboutView) {
+    aboutView.webContents.focus()
+    return
+  }
+  const view = new WebContentsView({
+    webPreferences: {
+      preload: path.join(__dirname, 'about-preload.js'),
+      contextIsolation: true, sandbox: true, nodeIntegration: false
+    }
+  })
+  aboutView = view
+  aboutParent = win
+  view.setBackgroundColor('#00000000')
+  win.contentView.addChildView(view)
+  layoutAbout()
+  win.on('resize', layoutAbout)
+  win.on('focus', focusAbout)
+  win.once('closed', closeAbout)
+  win.webContents.prependListener('before-input-event', blockAboutInput)
+  view.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  view.webContents.on('will-navigate', event => event.preventDefault())
+  view.webContents.once('destroyed', () => {
+    if (aboutView === view) closeAbout()
+  })
+  view.webContents.on('did-finish-load', () => {
+    if (!view.webContents.isDestroyed()) view.webContents.focus()
+  })
+  const version = config.productVersion || app.getVersion()
+  view.webContents.loadFile(aboutFile, { query: { detail: '版本 V' + version } }).catch(error => {
+    log('打开关于对话框失败：' + error.message)
+    if (aboutView === view) closeAbout()
+  })
+}
+
+function setupAboutIpc() {
+  ipcMain.on('about:close', event => {
+    if (!aboutView) return
+    const contents = aboutView.webContents
+    if (contents.isDestroyed() || event.sender !== contents || event.senderFrame !== contents.mainFrame ||
+        !event.senderFrame.url.startsWith(aboutUrl)) return
+    closeAbout()
+  })
+}
+
 function attachWorkspaceCaption(win) {
   const contents = win.webContents
   const trusted = event => event.sender === contents && event.senderFrame === contents.mainFrame &&
@@ -470,13 +600,6 @@ function attachWorkspaceCaption(win) {
   const editItem = (label, accelerator, keyCode, modifiers) => ({
     label, accelerator, click: () => sendEditingKey(keyCode, modifiers)
   })
-  const showAbout = () => {
-    require('electron').dialog.showMessageBox(win, {
-      type: 'info', title: '关于 DeepSeek Harness',
-      message: 'DeepSeek Harness', detail: `版本 ${config.productVersion || app.getVersion()}`,
-      buttons: ['确定'], cancelId: 0, noLink: true
-    }).catch(log)
-  }
   // 快捷键桥：工作台 Web 端以 desktop 分支运行，通过 dshDesktop.shortcuts 读写真实偏好，
   // 通过 dshDesktop.keyboard.subscribe 收菜单命令。配置持久化到 userData/keybindings.json
   // （与原生 desktop 同路径、同协议），revision 随每次接受快照变化，菜单发命令时取当前 revision。
@@ -540,11 +663,13 @@ function attachWorkspaceCaption(win) {
     // 应用菜单：原生有关于/设置/检查更新/管理 dsh 命令/开发者工具/退出；
     // 离线打包壳没有更新服务与命令管理器，只保留能落地的四项。
     const items = name === 'app' ? [
-      { label: '关于 DeepSeek Harness', click: showAbout },
+      { label: '关于 DeepSeek Harness', click: () => showAboutDialog(win) },
       { type: 'separator' },
       { label: '设置…', click: openSettings },
       { type: 'separator' },
       { label: '开发者工具', role: 'toggleDevTools' },
+      { type: 'separator' },
+      { label: '退出登录', click: () => { logout().catch(error => log('退出登录失败：' + error.message)) } },
       { type: 'separator' },
       { label: '退出', click: () => app.quit() }
     ] : [
@@ -701,6 +826,7 @@ if (process.platform === 'win32' && process.argv.includes('--install-plugins')) 
     createWindows()
     setupTray()
     setupLoginIpc()
+    setupAboutIpc()
     warmup = prewarm().catch(error => fatal(error.message))
     authorize().catch(log)
   }).catch(error => {

@@ -19,6 +19,10 @@ fi
 sudo -v
 work=$(mktemp -d)
 export DSH_HOME="$work/dsh" XDG_CONFIG_HOME="$work/config"
+mkdir -p "$XDG_CONFIG_HOME" "$work/测试 桌面"
+printf 'XDG_DESKTOP_DIR="%s/测试 桌面"\n' "$work" > "$XDG_CONFIG_HOME/user-dirs.dirs"
+shortcut="$work/测试 桌面/DeepSeek Harness.desktop"
+command -v xdg-user-dir >/dev/null
 cleanup() {
   if [[ -n ${pid:-} ]]; then kill "$pid" 2>/dev/null || true; fi
   if dpkg-query -W "$pkg" &>/dev/null; then sudo dpkg --purge "$pkg"; fi
@@ -33,12 +37,15 @@ fi
 [[ $(dpkg-query -W -f='${Status}' "$pkg") == 'install ok installed' ]]
 exe='/opt/DeepSeek Harness/DeepSeek Harness'
 desktop='/usr/share/applications/DeepSeek Harness.desktop'
+[[ -x $shortcut && -O $shortcut ]]
+cmp "$desktop" "$shortcut"
 [[ /usr/bin/deepseek-harness -ef $exe ]]
 grep -Fx 'Name=DeepSeek Harness' "$desktop"
 grep -Fx "Exec=\"$exe\" %U" "$desktop"
 grep -Fx 'Icon=/opt/DeepSeek Harness/resources/icon.png' "$desktop"
 [[ -s '/opt/DeepSeek Harness/resources/icon.png' ]]
 [[ -x $exe ]]
+[[ $(stat -c '%a' "$exe") == 755 ]]
 runtime="$(dirname "$exe")/resources/runtime/primary-runtime"
 deps="$runtime/dependencies"
 node="$deps/node/bin/node"
@@ -54,7 +61,7 @@ node="$deps/node/bin/node"
 if [[ $1 == ubuntu || -d out/dshhub/server ]]; then
   node scripts/test-login.cjs "$exe"
   sudo dpkg --purge "$pkg"
-  [[ ! -e $exe ]]
+  [[ ! -e $exe && ! -e $shortcut ]]
   echo 'DEB login and uninstall passed'
   exit 0
 fi
@@ -69,7 +76,7 @@ for i in {1..120}; do
     wait "$pid"
     pid=
     sudo dpkg --purge "$pkg"
-    [[ ! -e $exe ]]
+    [[ ! -e $exe && ! -e $shortcut ]]
     echo 'DEB smoke test passed'
     exit 0
   fi
