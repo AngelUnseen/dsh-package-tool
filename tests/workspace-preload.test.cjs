@@ -153,7 +153,15 @@ test('主进程菜单模板：应用含设置项，编辑发真实按键，设�
   assert.match(main, /关于 DeepSeek Harness/)
   assert.match(main, /\{ label: '设置…', click: openSettings \}/, '设置项应走 Web 端 settings.open 命令')
   assert.match(main, /开发者工具/, 'toggleDevTools 应保留')
-  assert.match(main, /label: '退出登录'/, '应用菜单应提供退出登录')
+  const template = main.split("const items = name === 'app' ? ")[1].split('] : [')[0] + ']'
+  for (const platform of ['win32', 'linux']) {
+    const items = vm.runInNewContext(template, { process: { platform }, openSettings() {} })
+    assert.deepEqual(Array.from(items, item => item.label || item.type), [
+      '关于 DeepSeek Harness', ...(platform === 'win32' ? ['检查更新…'] : []),
+      'separator', '设置…', '开发者工具',
+      'separator', '注销', '退出'
+    ])
+  }
   assert.match(main, /\{ label: '退出', click: \(\) => app\.quit\(\) \}/)
   assert.doesNotMatch(main, /label: '切换全屏'/)
   assert.doesNotMatch(main, /label: '最小化'/)
@@ -179,24 +187,54 @@ test('主进程菜单模板：应用含设置项，编辑发真实按键，设�
   assert.doesNotMatch(main, /\{ label: '撤销', role: 'undo' \}/)
 })
 
-test('关于对话框对齐原生：覆盖层、版本号带 V、确定/关闭可退出', () => {
+test('关于弹窗展示版本和平台，复制信息不包含鉴权配置，方德不触发更新', () => {
   const main = readFileSync(require.resolve('../templates/app/main.js'), 'utf8')
   const about = readFileSync(require.resolve('../templates/app/about.html'), 'utf8')
   assert.match(main, /new WebContentsView\(/)
-  assert.match(main, /query: \{ detail: '版本 V' \+ version \}/)
-  assert.match(main, /ipcMain\.on\('about:close'/)
   assert.match(about, /<title>关于 DeepSeek Harness<\/title>/)
-  assert.match(about, /<h1 id="title">DeepSeek Harness<\/h1>/)
-  assert.match(about, /<button id="ok"[^>]*>确定<\/button>/)
-  assert.match(about, /aboutApi\.close\(\)/)
-  assert.doesNotMatch(main, /dialog\.showMessageBox\(win,[\s\S]*?message: 'DeepSeek Harness'/)
+  assert.match(about, /<img id="logo" src="icon.png"/)
+  assert.match(about, /复制版本信息/)
+  assert.match(about, /ok.hidden = params.get\('updates'\) !== '1'/)
+  const source = main.slice(main.indexOf('function aboutDetails()'), main.indexOf('let updateWindow'))
+  for (const platform of ['win32', 'linux']) {
+    const handlers = {}
+    const register = (name, callback) => { handlers[name] = callback }
+    const contents = { isDestroyed: () => false, mainFrame: { url: 'file:///about.html?version=1' } }
+    const event = { sender: contents, senderFrame: contents.mainFrame }
+    const calls = []
+    let copied
+    const details = vm.runInNewContext(source + '\nsetupAboutIpc(); aboutDetails()', {
+      config: { productVersion: '1.2.3', dshVersion: '0.2.2', profile: 'pmx',
+        nodeVersion: '24', pythonVersion: '3.12', authBaseUrl: 'private', password: 'secret' },
+      process: { platform, arch: 'x64', versions: { electron: '44' } },
+      ipcMain: { on: register, handle: register }, aboutUrl: 'file:///about.html',
+      aboutView: { webContents: contents },
+      require: () => ({ clipboard: { writeText: text => { copied = text } } }),
+      closeAbout: () => calls.push('close'),
+      checkForUpdates: async () => calls.push('update')
+    })
+    assert.equal(details.updates, platform === 'win32' ? '1' : '0')
+    assert.doesNotMatch(JSON.stringify(details), /private|secret/)
+    assert.equal(handlers['about:copy']({ ...event, sender: {} }), false)
+    assert.equal(copied, undefined)
+    assert.equal(handlers['about:copy'](event), true)
+    assert.equal(copied, ['DeepSeek Harness 1.2.3', 'DSH: 0.2.2', 'Node.js: 24', 'Python: 3.12',
+      'Electron: 44', 'Platform: ' + (platform === 'win32' ? 'Windows' : 'Linux') + ' x64', 'Profile: pmx'].join('\n'))
+    handlers['about:update'](event)
+    assert.deepEqual(calls, platform === 'win32' ? ['close', 'update'] : [])
+  }
 })
 
-test('退出登录清除凭据与企业登录态，重新登录后重载工作台', () => {
+test('退出登录保留账号、清除密码与企业登录态，重新登录后重载工作台', () => {
   const main = readFileSync(require.resolve('../templates/app/main.js'), 'utf8')
   const logout = main.slice(main.indexOf('async function logout()'), main.indexOf('// 渲染层登录页通过 IPC 提交'))
   assert.ok(logout.length > 0, '应定义退出登录流程')
-  assert.match(logout, /clearCredentials\(\)/)
+  assert.match(logout, /clearSavedPassword\(\)/)
+  // 注销只清密码与自动登录偏好，不得删除保存的账号。
+  assert.doesNotMatch(logout, /clearCredentials\(\)/)
+  const clearSaved = main.slice(main.indexOf('function clearSavedPassword()'), main.indexOf('async function tryAutoLogin()'))
+  assert.ok(clearSaved.length > 0, '应定义仅清密码、保留账号的逻辑')
+  assert.match(clearSaved, /saveCredentials\(\{ username: saved\.username \}\)/)
   assert.match(logout, /authSession\.clearStorageData\(\)/)
   assert.match(logout, /workspaceStale = true/)
   assert.match(logout, /workspace\.loadURL\('about:blank'\)/)
@@ -316,4 +354,52 @@ test('快捷键桥适配：平台检测保留、native 判断改 false，重复�
     const window = { dshDesktop: { keyboard: {} } }
     assert.equal(vm.runInNewContext(code, { document, window }), 'desktop')
   }
+})
+
+test('工作台换肤同步原生主题，关于与检查更新弹窗随之深浅色切换', () => {
+  const main = readFileSync(require.resolve('../templates/app/main.js'), 'utf8')
+  const about = readFileSync(require.resolve('../templates/app/about.html'), 'utf8')
+  assert.match(about, /@media \(prefers-color-scheme: dark\)/)
+  assert.match(preload, /ipcRenderer\.send\('theme:sync', dark\)/)
+  assert.match(main, /ipcMain\.on\('theme:sync', syncTheme\)/)
+  assert.match(main, /ipcMain\.removeListener\('theme:sync', syncTheme\)/)
+
+  const isDark = vm.runInNewContext(
+    preload.slice(preload.indexOf('  function isDark('), preload.indexOf('  const system = matchMedia(')) + '\nisDark',
+    {}
+  )
+  assert.equal(isDark('#f9fafb'), false)
+  assert.equal(isDark('#1b1b1c'), true)
+  assert.equal(isDark('#232324'), true)
+  assert.equal(isDark(null), null)
+
+  const themeSource = main.slice(main.indexOf('let systemDark = '), main.indexOf('// 会话归档上报总开关'))
+  const lightSystem = vm.runInNewContext(themeSource + '\nthemeSourceFor', {
+    nativeTheme: { shouldUseDarkColors: false, on: () => {} }
+  })
+  assert.equal(lightSystem(false), 'system')
+  assert.equal(lightSystem(true), 'dark')
+  const darkSystem = vm.runInNewContext(themeSource + '\nthemeSourceFor', {
+    nativeTheme: { shouldUseDarkColors: true, on: () => {} }
+  })
+  assert.equal(darkSystem(true), 'system')
+  assert.equal(darkSystem(false), 'light')
+
+  const syncSource = main.slice(main.indexOf('  const syncTheme = '), main.indexOf('  // 编辑菜单按原生 desktop 机制'))
+  const calls = []
+  const native = { source: 'system' }
+  const syncTheme = vm.runInNewContext(syncSource + '\nsyncTheme', {
+    trusted: event => event.ok,
+    nativeTheme: {
+      get themeSource() { return native.source },
+      set themeSource(value) { native.source = value; calls.push(value) }
+    },
+    themeSourceFor: dark => dark ? 'dark' : 'light'
+  })
+  syncTheme({ ok: false }, true)
+  syncTheme({ ok: true }, 'dark')
+  assert.deepEqual(calls, [])
+  syncTheme({ ok: true }, true)
+  syncTheme({ ok: true }, true)
+  assert.deepEqual(calls, ['dark'])
 })

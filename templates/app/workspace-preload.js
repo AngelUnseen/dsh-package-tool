@@ -146,6 +146,18 @@ window.addEventListener('DOMContentLoaded', () => {
     const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data
     return a ? '#' + [r, g, b].map(v => v.toString(16).padStart(2, '0')).join('') : null
   }
+  // 按 WCAG 相对亮度判断标题栏底色深浅，与工作台自定义主题配色保持一致。
+  function isDark(value) {
+    if (!value) return null
+    const linear = n => {
+      const c = n / 255
+      return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+    }
+    const r = linear(parseInt(value.slice(1, 3), 16))
+    const g = linear(parseInt(value.slice(3, 5), 16))
+    const b = linear(parseInt(value.slice(5, 7), 16))
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b < 0.5
+  }
   const system = matchMedia('(prefers-color-scheme: dark)')
   let frame
   function refresh() {
@@ -153,9 +165,12 @@ window.addEventListener('DOMContentLoaded', () => {
     frame = requestAnimationFrame(() => {
       const style = getComputedStyle(nav)
       const fill = hex(style.backgroundColor)
-      const dark = system.matches
+      // 工作台换肤只改 CSS 变量，不会改变 prefers-color-scheme；
+      // 由实际底色判定深浅并同步给主进程，驱动关于、检查更新等原生窗口换肤。
+      const dark = isDark(fill) ?? system.matches
       ipcRenderer.send('caption:palette', fill || (dark ? '#1b1b1c' : '#f9fafb'),
         (fill && hex(style.color)) || (dark ? '#f9fafb' : '#0f1115'))
+      ipcRenderer.send('theme:sync', dark)
     })
   }
   const changes = new MutationObserver(refresh)

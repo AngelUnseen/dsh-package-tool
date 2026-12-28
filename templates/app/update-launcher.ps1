@@ -14,6 +14,17 @@ $go = "$PSCommandPath.go"
 $committed = $false
 try {
   Write-Log "启动更新窗口"
+  # 在创建任何子进程前释放隐藏控制台，防止新版 Electron 附着到启动器。
+  Add-Type -Name ConsoleHost -Namespace DshUpdate -MemberDefinition @"
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    public static extern bool FreeConsole();
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    public static extern System.IntPtr GetConsoleWindow();
+"@
+  [void][DshUpdate.ConsoleHost]::FreeConsole()
+  if ([DshUpdate.ConsoleHost]::GetConsoleWindow() -ne [IntPtr]::Zero) {
+    throw "无法断开更新控制台，请手动安装。"
+  }
   Add-Type -AssemblyName PresentationFramework
   $bg, $fg, $muted, $track, $edge = '#FFFFFF', '#0F1115', '#606570', '#E9EBEF', '#DFE1E5'
   if ($dark) { $bg, $fg, $muted, $track, $edge = '#232324', '#F9FAFB', '#BCC0C7', '#414145', '#424245' }
@@ -72,7 +83,7 @@ try {
   $detail.Text = '更新已安装，正在打开 DeepSeek Harness…'
   Refresh-Window
   Write-Log "启动新版本"
-  $newApp = Start-Process -FilePath $exe -PassThru
+  $newApp = Start-Process -FilePath $exe -WorkingDirectory $installDir -PassThru
   for ($i = 0; $i -lt 300; $i++) {
     Wait-Step
     $newApp.Refresh()
@@ -98,5 +109,5 @@ try {
   exit 1
 } finally {
   if ($window -and $bar) { $bar.Visibility = 'Collapsed'; $window.Close() }
-  Remove-Item -LiteralPath $ready,$go,$PSCommandPath -Force -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath $ready,$go,"$PSCommandPath.js",$PSCommandPath -Force -ErrorAction SilentlyContinue
 }

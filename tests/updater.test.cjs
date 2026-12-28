@@ -172,6 +172,9 @@ test('更新启动器等待应用退出后静默覆盖安装并重启', async (t
   })
   const script = await fs.readFile(scriptPath, 'utf8')
   assert.equal(script.charCodeAt(0), 0xfeff)
+  assert.match(script, /::FreeConsole\(\)/)
+  assert.ok(script.indexOf('::GetConsoleWindow()') < script.indexOf('WriteAllText($ready'))
+  assert.match(script, /Start-Process -FilePath \$exe -WorkingDirectory \$installDir -PassThru/)
   assert.ok(script.indexOf('$window.Show()') < script.indexOf('WriteAllText($ready'))
   assert.match(script, /while \(!\$proc.HasExited\)/)
   assert.match(script, /Start-Process -FilePath \$installer -ArgumentList "\/S \/D=\$installDir" -PassThru/)
@@ -186,6 +189,8 @@ test('Windows 启动器在父进程退出后继续执行，路径允许空格与
   const scriptPath = path.join(dir, '模拟更新.ps1')
   const result = path.join(dir, 'result')
   await fs.writeFile(scriptPath, `
+    $parent = Get-Process -Id (Get-CimInstance Win32_Process -Filter "ProcessId=$PID").ParentProcessId
+    if ($parent.ProcessName -ne 'wscript') { exit 2 }
     [IO.File]::WriteAllText("$PSCommandPath.ready", 'ready')
     for ($i = 0; $i -lt 100; $i++) {
       if ((Test-Path -LiteralPath "$PSCommandPath.go") -and !(Get-Process -Id $env:TEST_PARENT_PID -ErrorAction SilentlyContinue)) {

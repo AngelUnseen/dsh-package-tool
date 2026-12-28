@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>关于 DeepSeek Harness</title>
   <style>
@@ -57,6 +57,19 @@
         .close:hover { background: rgba(255, 255, 255, 0.08); }
       }
     }
+    .about main { position: relative; padding: 32px 28px 18px; text-align: center; }
+    .about header { display: block; margin: 0 0 4px; }
+    .about .close { position: absolute; top: 16px; right: 16px; }
+    .about h1 { font-size: 20px; line-height: 28px; font-weight: 600; letter-spacing: -.35px; }
+    #logo { display: block; margin: 0 auto 14px; border-radius: 17px; box-shadow: 0 3px 12px #0001; }
+    .about #detail { font-size: 13px; opacity: .66; font-variant-numeric: tabular-nums; }
+    #facts { display: grid; grid-template-columns: auto 1fr; gap: 12px 20px; text-align: left;
+      margin: 22px 0 0; padding: 18px 2px; border-block: 1px solid #80808038; font-size: 14px; line-height: 21px; }
+    #facts dt { opacity: .68; }
+    #facts dd { margin: 0; text-align: right; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+    #copy { display: flex; align-items: center; justify-content: center; gap: 7px;
+      font-size: 13px; min-height: 36px; padding: 7px; background: transparent; opacity: .76; }
+    #copy:hover { background: #80808016; opacity: 1; }
     body.update::before { background: transparent; }
     .update main { box-shadow: 0 3px 15px #0002, inset 0 0 0 1px #80808036; }
     .update header { -webkit-app-region: drag; }
@@ -76,6 +89,7 @@
 <body>
   <main id="dialog" role="dialog" tabindex="-1" aria-modal="true" aria-labelledby="title" aria-describedby="detail">
     <header>
+      <img id="logo" src="icon.png" width="64" height="64" alt="" hidden>
       <h1 id="title">DeepSeek Harness</h1>
       <button id="close" class="close" type="button" aria-label="关闭">
         <svg viewBox="0 0 14 14" fill="none" aria-hidden="true">
@@ -85,19 +99,29 @@
       </button>
     </header>
     <p id="detail"></p>
+    <dl id="facts" hidden>
+      <dt>DSH 版本</dt><dd id="dsh"></dd>
+      <dt>运行平台</dt><dd id="platform"></dd>
+      <dt>配置环境</dt><dd id="profile"></dd>
+    </dl>
     <div id="track" role="progressbar" aria-label="更新进度" hidden><div id="fill"></div></div>
-    <div id="actions"><button id="ok" class="primary" type="button">确定</button><button id="cancel" type="button" hidden>取消</button></div>
+    <div id="actions">
+      <button id="ok" class="primary" type="button">确定</button>
+      <button id="cancel" type="button" hidden>取消</button>
+      <button id="copy" type="button" hidden>
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+          <rect x="5.5" y="5.5" width="8.5" height="9" rx="2"/>
+          <path d="M10.5 3.5a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2V9a2 2 0 0 0 2 2"/>
+        </svg>
+        <span id="copyLabel" role="status">复制版本信息</span>
+      </button>
+    </div>
   </main>
   <script>
     var params = new URLSearchParams(location.search)
-    var detail = params.get('detail') || ''
     var detailText = document.getElementById('detail')
-    detailText.textContent = detail
-    detailText.hidden = detail === ''
     var dialog = document.getElementById('dialog')
-    var closeDialog = function () {
-      if (window.aboutApi) window.aboutApi.close()
-    }
+    var closeDialog
     var ok = document.getElementById('ok')
     var cancel = document.getElementById('cancel')
     var locked = false
@@ -129,7 +153,36 @@
         else track.removeAttribute('aria-valuenow')
       })
     } else {
-      ok.addEventListener('click', closeDialog)
+      document.body.classList.add('about')
+      document.getElementById('logo').hidden = false
+      document.getElementById('facts').hidden = false
+      detailText.textContent = params.get('version') || '未知'
+      for (const field of ['dsh', 'platform', 'profile']) {
+        document.getElementById(field).textContent = params.get(field) || '未知'
+      }
+      function dismiss(action) {
+        if (!document.body.classList.contains('visible')) return
+        document.body.classList.remove('visible')
+        if (document.hidden || matchMedia('(prefers-reduced-motion: reduce)').matches) action()
+        else setTimeout(action, 150)
+      }
+      closeDialog = () => dismiss(() => window.aboutApi.close())
+      document.body.addEventListener('click', event => {
+        if (event.target === document.body) closeDialog()
+      })
+      ok.hidden = params.get('updates') !== '1'
+      ok.textContent = '检查更新'
+      ok.onclick = () => dismiss(() => window.aboutApi.update())
+      const copy = document.getElementById('copy')
+      const label = document.getElementById('copyLabel')
+      copy.hidden = false
+      let reset
+      copy.onclick = async () => {
+        const success = await window.aboutApi.copy().catch(() => false)
+        label.textContent = success ? '已复制版本信息' : '复制失败，请重试'
+        clearTimeout(reset)
+        reset = setTimeout(() => { label.textContent = '复制版本信息' }, 2000)
+      }
     }
     document.getElementById('close').addEventListener('click', closeDialog)
     document.addEventListener('keydown', function (event) {

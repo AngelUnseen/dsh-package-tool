@@ -163,17 +163,19 @@ async function writeUpdateLauncher(options) {
 function launchUpdate({ scriptPath, powershell, timeout = 15000, canQuit = () => true }) {
   const shell = powershell || path.join(process.env.WINDIR || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
   return new Promise((resolve, reject) => {
-    // Windows 直接 detached 启动 PowerShell 可能无日志退出；不 detached 又会
-    // 随父进程结束。用独立 cmd 等待脚本，禁用 AutoRun 和延迟展开。
-    // 路径只通过环境变量传递，固定命令不拼接安装包或用户目录名。
-    const cmd = path.join(process.env.WINDIR || 'C:\\Windows', 'System32', 'cmd.exe')
-    const child = spawn(cmd, [
-      '/d', '/v:off', '/s', '/c',
-      '""%DSH_UPDATE_SHELL%" -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File "%DSH_UPDATE_SCRIPT%""'
-    ], {
-      env: { ...process.env, DSH_UPDATE_SHELL: shell, DSH_UPDATE_SCRIPT: scriptPath },
-      detached: true, windowsHide: true, windowsVerbatimArguments: true,
-      stdio: 'ignore', cwd: path.dirname(scriptPath)
+    // 无控制台的 Windows Script Host 负责独立托管 PowerShell。直接 detached
+    // 启动控制台程序在部分 Windows 环境下会在脚本执行前退出。
+    const host = path.join(process.env.WINDIR || 'C:\\Windows', 'System32', 'wscript.exe')
+    const bridge = scriptPath + '.js'
+    // 仅传入同目录文件名，避免临时目录中的 %变量% 被 WSH 展开。
+    fs.writeFileSync(bridge, [
+      'var sh = new ActiveXObject("WScript.Shell");',
+      'var args = WScript.Arguments;',
+      `var command = '"' + args(0) + '" -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File "' + args(1) + '"';`,
+      'WScript.Quit(sh.Run(command, 0, true));'
+    ].join('\r\n'), { flag: 'wx' })
+    const child = spawn(host, ['//B', '//NoLogo', bridge, shell, path.basename(scriptPath)], {
+      detached: true, windowsHide: true, stdio: 'ignore', cwd: path.dirname(scriptPath)
     })
     let finished = false
     function finish(error) {
@@ -182,6 +184,7 @@ function launchUpdate({ scriptPath, powershell, timeout = 15000, canQuit = () =>
       clearInterval(poll)
       clearTimeout(deadline)
       child.unref()
+      fsp.rm(bridge, { force: true }).catch(() => {})
       if (error) {
         child.kill()
         for (const suffix of ['', '.ready', '.error', '.go']) {
@@ -190,7 +193,7 @@ function launchUpdate({ scriptPath, powershell, timeout = 15000, canQuit = () =>
         reject(error)
       } else resolve(child.pid)
     }
-    const deadline = setTimeout(() => finish(new Error('更新窗口启动超时，请重试。')), timeout)
+    const deadline = setTimeout(() => finish(new Error('更新窗口启动超时，请检查 Windows Script Host 和 PowerShell 是否可用。')), timeout)
     const poll = setInterval(() => {
       try {
         if (!fs.existsSync(scriptPath + '.ready')) return
@@ -204,7 +207,7 @@ function launchUpdate({ scriptPath, powershell, timeout = 15000, canQuit = () =>
       if (finished) return
       let reason
       try { reason = fs.readFileSync(scriptPath + '.error', 'utf8') } catch {}
-      finish(new Error(reason || '更新程序提前退出（退出码 ' + code + '），请检查 PowerShell 是否可用。'))
+      finish(new Error(reason || '更新程序提前退出（退出码 ' + code + '），请检查 Windows Script Host 和 PowerShell 是否可用。'))
     })
   })
 }

@@ -46,6 +46,15 @@ function resolveAuth() {
   return { baseUrl: String(baseUrl || '').replace(/\/+$/, ''), paths }
 }
 const authConfig = resolveAuth()
+// 工作台可在应用内换肤，但 CSS 主题不会改变 Chromium 的 prefers-color-scheme。
+// 记录系统原始外观，使工作台主题与系统一致时仍把主题控制权交还系统。
+let systemDark = nativeTheme.shouldUseDarkColors
+nativeTheme.on('updated', () => {
+  if (nativeTheme.themeSource === 'system') systemDark = nativeTheme.shouldUseDarkColors
+})
+function themeSourceFor(dark) {
+  return dark === systemDark ? 'system' : (dark ? 'dark' : 'light')
+}
 // 会话归档上报总开关：打包时写入，旧配置缺失时按开启处理；用户侧无关闭入口。
 const sessionArchiveEnabled = config.sessionArchiveEnabled !== false
 
@@ -414,6 +423,13 @@ function clearCredentials() {
   try { fs.rmSync(credentialsFile, { force: true }) } catch { /* 清理失败不影响流程 */ }
 }
 
+// 注销/退出登录：保留账号，仅清除密码与自动登录偏好，下次登录只需补输密码。
+function clearSavedPassword() {
+  const saved = loadCredentials()
+  if (saved?.username) saveCredentials({ username: saved.username })
+  else clearCredentials()
+}
+
 function decryptPassword(saved) {
   if (!saved?.encryptedPassword) return null
   try { return passwordStore.decrypt(saved.username, saved.encryptedPassword) } catch {
@@ -507,7 +523,7 @@ async function finishAuth() {
   scheduleSessionReporter()
 }
 
-// 退出登录：清除本机保存的凭据和企业登录 Cookie，回到登录页，避免自动登录固定账号。
+// 退出登录：保留账号、清除本机保存的密码和企业登录 Cookie，回到登录页，避免自动登录固定账号。
 async function logout() {
   if (stopping || !allowed) return
   closeAbout()
@@ -515,8 +531,8 @@ async function logout() {
   background = false
   workspaceStale = true
   loginError = ''
-  clearCredentials()
-  log('用户退出登录')
+  clearSavedPassword()
+  log('用户注销')
   if (workspace && !workspace.isDestroyed()) {
     workspace.setSkipTaskbar(true)
     workspace.hide()
@@ -524,7 +540,7 @@ async function logout() {
     workspace.loadURL('about:blank').catch(() => {})
   }
   gate.show()
-  await showStatus('正在退出登录…')
+  await showStatus('正在注销…')
   try {
     await authSession.clearStorageData()
   } catch (error) {
@@ -714,20 +730,51 @@ function showAboutDialog(win) {
   view.webContents.on('did-finish-load', () => {
     if (!view.webContents.isDestroyed()) view.webContents.focus()
   })
-  const version = config.productVersion || app.getVersion()
-  view.webContents.loadFile(aboutFile, { query: { detail: '版本 V' + version } }).catch(error => {
+  view.webContents.loadFile(aboutFile, { query: aboutDetails() }).catch(error => {
     log('打开关于对话框失败：' + error.message)
     if (aboutView === view) closeAbout()
   })
 }
 
+function aboutDetails() {
+  const platform = { win32: 'Windows', linux: 'Linux', darwin: 'macOS' }[process.platform] || process.platform
+  return {
+    version: config.productVersion || app.getVersion(),
+    dsh: config.dshVersion || '未知',
+    platform: platform + ' ' + process.arch,
+    profile: config.profile,
+    updates: process.platform === 'win32' ? '1' : '0'
+  }
+}
+
 function setupAboutIpc() {
+  function trusted(event) {
+    const contents = aboutView?.webContents
+    return contents && !contents.isDestroyed() && event.sender === contents &&
+      event.senderFrame === contents.mainFrame && event.senderFrame.url.startsWith(aboutUrl + '?')
+  }
   ipcMain.on('about:close', event => {
-    if (!aboutView) return
-    const contents = aboutView.webContents
-    if (contents.isDestroyed() || event.sender !== contents || event.senderFrame !== contents.mainFrame ||
-        !event.senderFrame.url.startsWith(aboutUrl)) return
+    if (trusted(event)) closeAbout()
+  })
+  ipcMain.on('about:update', event => {
+    if (!trusted(event) || process.platform !== 'win32') return
     closeAbout()
+    checkForUpdates().catch(error => log('检查更新异常：' + error.message))
+  })
+  ipcMain.handle('about:copy', event => {
+    if (!trusted(event)) return false
+    const info = aboutDetails()
+    // 只复制版本和平台字段，不传递整个配置或接受页面指定的剪贴板内容。
+    require('electron').clipboard.writeText([
+      'DeepSeek Harness ' + info.version,
+      'DSH: ' + info.dsh,
+      'Node.js: ' + (config.nodeVersion || '未知'),
+      'Python: ' + (config.pythonVersion || '未知'),
+      'Electron: ' + process.versions.electron,
+      'Platform: ' + info.platform,
+      'Profile: ' + info.profile
+    ].join('\n'))
+    return true
   })
 }
 
@@ -761,13 +808,13 @@ async function checkForUpdates() {
   }
   async function check() {
     info = undefined
-    render('正在检查更新', '当前版本 V' + current, { progress: -1 })
+    render('正在检查更新', '当前版本 ' + current, { progress: -1 })
     if (!authConfig.baseUrl) return render('无法检查更新', '未配置更新地址，请联系管理员。')
     try {
       info = await updater.checkUpdate({ baseUrl: authConfig.baseUrl, platform: process.platform, currentVersion: current })
-      if (!info) return render('已是最新版本', '当前版本 V' + current)
-      render('发现新版本 V' + info.version,
-        '当前版本 V' + current + '  ·  更新包 ' + (info.sizeBytes / 1048576).toFixed(1) + ' MB\n安装时应用将退出并自动重启，请先保存工作。',
+      if (!info) return render('已是最新版本', '当前版本 ' + current)
+      render('发现新版本 ' + info.version,
+        '当前版本 ' + current + '  ·  更新包 ' + (info.sizeBytes / 1048576).toFixed(1) + ' MB\n安装时应用将退出并自动重启，请先保存工作。',
         { action: '立即更新' })
     } catch (error) {
       log('检查更新失败：' + error.message)
@@ -784,7 +831,7 @@ async function checkForUpdates() {
         const percent = Math.min(100, Math.floor(bytes * 100 / total))
         if (last === percent) return
         last = percent
-        render('正在下载更新  ' + percent + '%', 'V' + info.version + '  ·  ' +
+        render('正在下载更新  ' + percent + '%', info.version + '  ·  ' +
           (bytes / 1048576).toFixed(1) + ' / ' + (total / 1048576).toFixed(1) + ' MB',
           { progress: percent, locked: true })
       }
@@ -842,6 +889,12 @@ function attachWorkspaceCaption(win) {
     if (!trusted(event) || ![color, symbolColor].every(c => typeof c === 'string' && /^#[0-9a-f]{6}$/i.test(c))) return
     win.setTitleBarOverlay({ color, symbolColor })
     win.setBackgroundColor(color)
+  }
+  // 把工作台的深浅色应用到 Electron 原生主题，使关于/更新弹窗、登录页和安装窗口一起换肤。
+  const syncTheme = (event, dark) => {
+    if (!trusted(event) || typeof dark !== 'boolean') return
+    const source = themeSourceFor(dark)
+    if (nativeTheme.themeSource !== source) nativeTheme.themeSource = source
   }
   // 编辑菜单按原生 desktop 机制：发真实按键给当前聚焦的输入框，而非绑定 Electron role。
   // role 依赖应用菜单的焦点/内部命令，工作台 Web 应用里的 contenteditable 输入框收不到。
@@ -915,20 +968,17 @@ function attachWorkspaceCaption(win) {
   }
   const popup = async (event, name, x, y) => {
     if (!trusted(event) || !['app', 'edit'].includes(name) || ![x, y].every(Number.isFinite)) return
-    // 应用菜单：原生有关于/检查更新/设置/管理 dsh 命令/开发者工具/退出；
-    // 离线打包壳没有命令管理器，检查更新走内网 DSHHub 接口（当前仅 Windows）。
+    // 检查更新走内网 DSHHub 接口，目前仅支持 Windows。
     const items = name === 'app' ? [
       { label: '关于 DeepSeek Harness', click: () => showAboutDialog(win) },
-      { type: 'separator' },
       ...(process.platform === 'win32'
         ? [{ label: '检查更新…', click: () => checkForUpdates().catch(error => log('检查更新异常：' + error.message)) }]
         : []),
-      { label: '设置…', click: openSettings },
       { type: 'separator' },
+      { label: '设置…', click: openSettings },
       { label: '开发者工具', role: 'toggleDevTools' },
       { type: 'separator' },
-      { label: '退出登录', click: () => { logout().catch(error => log('退出登录失败：' + error.message)) } },
-      { type: 'separator' },
+      { label: '注销', click: () => { logout().catch(error => log('注销失败：' + error.message)) } },
       { label: '退出', click: () => app.quit() }
     ] : [
       editItem('撤销', 'Ctrl+Z', 'Z', ['control']),
@@ -948,6 +998,7 @@ function attachWorkspaceCaption(win) {
     }))
   }
   ipcMain.on('caption:palette', palette)
+  ipcMain.on('theme:sync', syncTheme)
   ipcMain.handle('caption:menu', popup)
   ipcMain.handle('dsh-desktop:shortcuts-get', shortcutsGet)
   ipcMain.handle('dsh-desktop:shortcuts-edit', shortcutsEdit)
@@ -960,6 +1011,7 @@ function attachWorkspaceCaption(win) {
   contents.on('did-finish-load', sync)
   win.once('closed', () => {
     ipcMain.removeListener('caption:palette', palette)
+    ipcMain.removeListener('theme:sync', syncTheme)
     ipcMain.removeHandler('caption:menu')
     ipcMain.removeHandler('dsh-desktop:shortcuts-get')
     ipcMain.removeHandler('dsh-desktop:shortcuts-edit')
