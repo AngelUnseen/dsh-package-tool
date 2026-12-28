@@ -731,75 +731,106 @@ function setupAboutIpc() {
   })
 }
 
-let updating = false
+let updateWindow
 async function checkForUpdates() {
-  if (updating || process.platform !== 'win32') return
-  updating = true
-  const { dialog } = require('electron')
-  try {
-    if (!authConfig.baseUrl) {
-      dialog.showMessageBox({ type: 'warning', title: '检查更新', message: '未配置更新地址，无法检查更新。', buttons: ['确定'] })
-      return
+  if (stopping || process.platform !== 'win32') return
+  if (updateWindow) {
+    updateWindow.show()
+    updateWindow.focus()
+    return
+  }
+  const win = new BrowserWindow({
+    title: '检查更新', width: 412, height: 340, show: false, frame: false,
+    transparent: true, resizable: false, maximizable: false, fullscreenable: false,
+    parent: workspace, modal: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'about-preload.js'),
+      contextIsolation: true, sandbox: true, nodeIntegration: false
     }
-    let info
+  })
+  updateWindow = win
+  const contents = win.webContents
+  contents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  contents.on('will-navigate', event => event.preventDefault())
+  let busy = false
+  let info
+  const current = config.productVersion || app.getVersion()
+  const active = () => !stopping && !win.isDestroyed() && updateWindow === win
+  function render(title, detail, options = {}) {
+    if (active()) contents.send('update:state', { title, detail, ...options })
+  }
+  async function check() {
+    info = undefined
+    render('正在检查更新', '当前版本 V' + current, { progress: -1 })
+    if (!authConfig.baseUrl) return render('无法检查更新', '未配置更新地址，请联系管理员。')
     try {
-      info = await updater.checkUpdate({
-        baseUrl: authConfig.baseUrl,
-        platform: process.platform,
-        currentVersion: config.productVersion
-      })
+      info = await updater.checkUpdate({ baseUrl: authConfig.baseUrl, platform: process.platform, currentVersion: current })
+      if (!info) return render('已是最新版本', '当前版本 V' + current)
+      render('发现新版本 V' + info.version,
+        '当前版本 V' + current + '  ·  更新包 ' + (info.sizeBytes / 1048576).toFixed(1) + ' MB\n安装时应用将退出并自动重启，请先保存工作。',
+        { action: '立即更新' })
     } catch (error) {
       log('检查更新失败：' + error.message)
-      dialog.showMessageBox({ type: 'warning', title: '检查更新', message: '无法检查更新，请检查内网连接后重试。', buttons: ['确定'] })
-      return
+      render('无法检查更新', '请检查内网连接后重试。\n' + error.message, { action: '重新检查', command: 'check' })
     }
-    if (!info) {
-      dialog.showMessageBox({ type: 'info', title: '检查更新', message: `当前已是最新版本（${config.productVersion}）。`, buttons: ['确定'] })
-      return
-    }
-    const choice = await dialog.showMessageBox({
-      type: 'info', title: '检查更新',
-      message: `发现新版本 ${info.version}，是否立即更新？`,
-      detail: '更新过程中应用将自动退出并重启。',
-      buttons: ['立即更新', '取消'], defaultId: 0, cancelId: 1
-    })
-    if (choice.response !== 0) return
+  }
+  async function install() {
+    busy = true
     const destPath = path.join(app.getPath('temp'), 'dsh-update', info.fileName)
-    tray?.setToolTip('正在下载更新包 0%')
+    let stage = '下载更新包'
     try {
+      let last = -1
+      function onProgress(bytes, total) {
+        const percent = Math.min(100, Math.floor(bytes * 100 / total))
+        if (last === percent) return
+        last = percent
+        render('正在下载更新  ' + percent + '%', 'V' + info.version + '  ·  ' +
+          (bytes / 1048576).toFixed(1) + ' / ' + (total / 1048576).toFixed(1) + ' MB',
+          { progress: percent, locked: true })
+      }
+      onProgress(0, info.sizeBytes)
       await updater.downloadInstaller({
-        url: info.downloadUrl,
-        destPath,
-        sha256: info.sha256,
-        sizeBytes: info.sizeBytes,
-        onProgress: (bytes, total) => {
-          const percent = total ? Math.min(100, Math.floor(bytes * 100 / total)) : 0
-          tray?.setToolTip(`正在下载更新包 ${percent}%`)
+        url: info.downloadUrl, destPath, sha256: info.sha256, sizeBytes: info.sizeBytes, onProgress,
+        onVerify() {
+          stage = '校验更新包'
+          render('正在校验更新包', '正在确认文件大小和完整性…', { progress: -1, locked: true })
         }
       })
+      if (!active()) return
+      stage = '启动安装程序'
+      render('正在准备安装', '校验通过，安装窗口就绪后应用将自动退出。', { progress: -1, locked: true })
+      const scriptPath = await updater.writeUpdateLauncher({
+        installerPath: destPath, installDir: path.dirname(process.execPath), exePath: process.execPath,
+        pid: process.pid, dark: nativeTheme.shouldUseDarkColors,
+        logPath: path.join(app.getPath('temp'), 'dsh-update.log')
+      })
+      await updater.launchUpdate({ scriptPath, canQuit: active })
+      log('更新窗口已就绪，准备退出并安装新版本…')
+      win.destroy()
+      app.quit()
     } catch (error) {
-      log('下载更新包失败：' + error.message)
-      dialog.showMessageBox({ type: 'warning', title: '检查更新', message: '更新包下载或校验失败，当前版本未受影响。', buttons: ['确定'] })
-      return
-    } finally {
-      tray?.setToolTip('DeepSeek Harness')
+      busy = false
+      log(stage + '失败：' + error.message)
+      render(stage + '失败', error.message + '\n当前版本未受影响。', { action: '重试' })
     }
-    const logPath = path.join(app.getPath('temp'), 'dsh-update.log')
-    const scriptPath = await updater.writeUpdateLauncher({
-      installerPath: destPath,
-      installDir: path.dirname(process.execPath),
-      exePath: process.execPath,
-      pid: process.pid,
-      logPath,
-      scriptPath: path.join(app.getPath('temp'), 'dsh-update-launcher-' + process.pid + '.ps1')
-    })
-    log('已准备更新启动器，准备退出并安装新版本…')
-    updater.launchUpdate({ scriptPath })
-    app.quit()
+  }
+  win.on('close', event => { if (busy && !stopping) event.preventDefault() })
+  win.once('closed', () => { updateWindow = undefined })
+  contents.ipc.on('update:action', (event, action) => {
+    if (busy || !active() || event.senderFrame !== contents.mainFrame ||
+        event.senderFrame.url !== aboutUrl + '?update=1') return
+    if (action === 'close') win.close()
+    if (action === 'install' && info) void install()
+    if (action === 'check' && !info) void check()
+  })
+  try {
+    await win.loadFile(aboutFile, { query: { update: '1' } })
+    if (!active()) return
+    win.show()
+    await check()
   } catch (error) {
-    log('更新流程异常：' + error.message)
-  } finally {
-    updating = false
+    if (!win.isDestroyed()) win.destroy()
+    throw error
   }
 }
 
@@ -947,14 +978,33 @@ function createWindows() {
     icon: path.join(packagedResources, process.platform === 'win32' ? 'icon.ico' : 'icon.png')
   }
   authSession = session.fromPartition('persist:enterprise')
+  const customCaption = ['win32', 'linux'].includes(process.platform)
+  const gatePalette = () => nativeTheme.shouldUseDarkColors
+    ? { color: '#1b1b1c', symbolColor: '#f9fafb' }
+    : { color: '#ffffff', symbolColor: '#0f1115' }
+  const palette = gatePalette()
   gate = new BrowserWindow({
     ...options, width: 400, height: 508, resizable: false, maximizable: false, fullscreenable: false,
+    ...(customCaption && {
+      backgroundColor: palette.color,
+      titleBarStyle: 'hidden',
+      titleBarOverlay: { height: 40, ...palette }
+    }),
     webPreferences: {
       session: authSession, sandbox: true, contextIsolation: true, nodeIntegration: false,
       preload: path.join(__dirname, 'login-preload.js')
     }
   })
-  const customCaption = ['win32', 'linux'].includes(process.platform)
+  if (customCaption) {
+    const syncGateTheme = () => {
+      if (gate.isDestroyed()) return
+      const next = gatePalette()
+      gate.setBackgroundColor(next.color)
+      gate.setTitleBarOverlay(next)
+    }
+    nativeTheme.on('updated', syncGateTheme)
+    gate.once('closed', () => nativeTheme.off('updated', syncGateTheme))
+  }
   const dark = nativeTheme.shouldUseDarkColors
   const color = dark ? '#1b1b1c' : '#f9fafb'
   workspace = new BrowserWindow({

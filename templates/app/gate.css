@@ -1,0 +1,43 @@
+/* 登录和启动状态共用同一个窗口，只有顶部留白可拖动。 */
+body {
+  height: 100vh;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  overflow: hidden;
+}
+.gate-caption {
+  user-select: none;
+  -webkit-app-region: drag;
+  width: env(titlebar-area-width, 100%);
+  margin-left: env(titlebar-area-x, 0px);
+}
+[data-windows-titlebar] .gate-caption { height: 40px; }
+.card { overflow: auto; }
+.fail { max-height: 100%; overflow: auto; padding-block: 16px; }
+.status-text { padding-inline: 24px; text-align: center; }
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --surface: #1b1b1c;
+    --surface-2: #232324;
+    --surface-3: #333337;
+    --ink: #f9fafb;
+    --ink-2: #d8dade;
+    --ink-3: #adb1bb;
+    --line-strong: #48494e;
+    --brand: #f9fafb;
+    --brand-hover: #ebeef2;
+    --brand-press: #d8dade;
+    --brand-soft: #393d45;
+    --brand-ring: #42516b;
+    --danger: #ff9898;
+    --danger-bg: #3b2326;
+    --success: #80dca9;
+    --success-bg: #1c352c;
+  }
+  .btn-primary { color: #1b1b1c; }
+  .spinner { border-color: #1b1b1c55; border-top-color: #1b1b1c; }
+  .alert.error { border-color: #794044; }
+  .input-wrap.invalid input { box-shadow: 0 0 0 3px #663437; }
+}

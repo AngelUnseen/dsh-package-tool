@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, rm, utimes, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
@@ -30,6 +30,9 @@ export async function lookup(id: string,
     if (!/^[a-f0-9]{64}$/.test(saved)) return undefined
     const data = file + '.' + saved
     if ((!expected || expected === saved) && await digest(data) === saved) {
+      // 只记录校验通过的命中。旧缓存的元数据修改时间即首次写入时间。
+      const now = new Date()
+      await utimes(meta, now, now).catch(error => log('无法记录缓存使用时间：' + error))
       log('复用已校验的 ' + id.split(':')[0])
       return data
     }

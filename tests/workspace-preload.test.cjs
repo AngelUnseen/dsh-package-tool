@@ -24,6 +24,25 @@ for (const platform of ['win32', 'linux']) test(platform + ' 保留桌面布局�
   assert.equal(styles.get('--dsh-windows-titlebar-height'), '40px')
 })
 
+test('登录和状态页共享标题栏，拖拽区域只在 Windows 和 Linux 启用', () => {
+  const script = readFileSync(require.resolve('../templates/app/login-preload.js'), 'utf8')
+  for (const platform of ['win32', 'linux', 'darwin']) {
+    const root = { dataset: {} }
+    vm.runInNewContext(script, {
+      require: () => ({ contextBridge: { exposeInMainWorld() {} }, ipcRenderer: {} }),
+      process: { platform },
+      document: { documentElement: root },
+      window: { addEventListener(name, callback) { if (name === 'DOMContentLoaded') callback() } }
+    })
+    assert.equal('windowsTitlebar' in root.dataset, platform !== 'darwin')
+  }
+  for (const page of ['login.html', 'index.html']) {
+    const html = readFileSync(join(__dirname, '../templates/app', page), 'utf8')
+    assert.match(html, /href="gate\.css"/)
+    assert.match(html, /<div class="gate-caption" aria-hidden="true"><\/div>/)
+  }
+})
+
 // 构造能跑完 DOMContentLoaded 回调的最小 DOM，验证窗口栏菜单结构与焦点/选区恢复。
 function captionEnv(platform) {
   const invocations = []

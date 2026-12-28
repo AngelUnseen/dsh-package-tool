@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self'">
   <title>登录 · DeepSeek Harness</title>
   <style>
 :root{
@@ -117,8 +117,10 @@ body{margin:0;background:var(--surface);color:var(--ink);font:13px/1.5 var(--fon
 .card:has(.alert.show) .brand,.card:has(.err-msg:not(:empty)) .brand{margin-bottom:12px}
 .alert.ok{background:var(--success-bg);color:var(--success);border-color:var(--success)}
   </style>
+  <link rel="stylesheet" href="gate.css">
 </head>
 <body>
+  <div class="gate-caption" aria-hidden="true"></div>
     <div class="card">
       <div id="formView">
         <div class="brand">

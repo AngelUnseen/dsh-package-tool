@@ -216,6 +216,8 @@ Section "Install"
   fresh:
   DetailPrint "正在安装 ${PRODUCT_NAME} ${VERSION}"
   versionDone:
+  ; 首次安装时 ReadRegStr 找不到 DisplayVersion 会置错，不能带入解压结果。
+  ClearErrors
   Nsis7z::Extract "$PLUGINSDIR\app.7z"
   IfErrors fail
   IfFileExists "$INSTDIR\${EXE}" 0 fail

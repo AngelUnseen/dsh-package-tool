@@ -66,6 +66,7 @@ export function CacheDialog({ disabled }: { disabled: boolean }) {
             </fieldset>
           })}
         </div>
+        <p>本机和 Docker 的专用缓存各限 5 GB。打包成功后，按最近使用时间保留 1 份预构建应用、1 份依赖和 2 份安装包，超限时优先清理最久未用的缓存。共享工具和 npm 缓存不计入上限。</p>
         <p>清理后下次打包可能需要重新下载或构建。共享缓存也可能用于其他项目。输出目录中的安装包会保留。</p>
         {report.warnings.map(text => <p className="cache-warning" key={text}>{text}</p>)}
         <div role="status">{message}</div>

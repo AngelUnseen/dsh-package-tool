@@ -123,6 +123,7 @@ test('下载跟随 302 重定向，按 sizeBytes 回报进度并校验 SHA-256',
     res.end(payload)
   }, async (baseUrl) => {
     const destPath = path.join(dir, 'dsh-update', 'dsh-client-1.2.4-win-x64.exe')
+    let verified = false
     let progress = 0
     let total = 0
     const result = await updater.downloadInstaller({
@@ -130,8 +131,10 @@ test('下载跟随 302 重定向，按 sizeBytes 回报进度并校验 SHA-256',
       destPath,
       sha256: sha,
       sizeBytes: payload.length,
+      onVerify: () => { assert.equal(progress, payload.length); verified = true },
       onProgress: (bytes, size) => { progress = bytes; total = size }
     })
+    assert.equal(verified, true)
     assert.equal(result.bytes, payload.length)
     assert.equal(result.sha256, sha)
     assert.equal(progress, payload.length)
@@ -168,8 +171,52 @@ test('更新启动器等待应用退出后静默覆盖安装并重启', async (t
     scriptPath: path.join(dir, 'launcher.ps1')
   })
   const script = await fs.readFile(scriptPath, 'utf8')
-  assert.match(script, /Start-Process -FilePath \$installer -ArgumentList "\/S \/D=\$installDir" -Wait -PassThru/)
+  assert.equal(script.charCodeAt(0), 0xfeff)
+  assert.ok(script.indexOf('$window.Show()') < script.indexOf('WriteAllText($ready'))
+  assert.match(script, /while \(!\$proc.HasExited\)/)
+  assert.match(script, /Start-Process -FilePath \$installer -ArgumentList "\/S \/D=\$installDir" -PassThru/)
   assert.match(script, /Start-Process -FilePath \$exe/)
   assert.match(script, /Get-Process -Id \$waitPid/)
   assert.match(script, /if \(\$proc\.ExitCode -ne 0\) \{ throw/)
+})
+
+test('Windows 启动器在父进程退出后继续执行，路径允许空格与中文', { skip: process.platform !== 'win32' }, async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), '更新 & test-'))
+  t.after(() => fs.rm(dir, { recursive: true, force: true, maxRetries: 5 }))
+  const scriptPath = path.join(dir, '模拟更新.ps1')
+  const result = path.join(dir, 'result')
+  await fs.writeFile(scriptPath, `
+    [IO.File]::WriteAllText("$PSCommandPath.ready", 'ready')
+    for ($i = 0; $i -lt 100; $i++) {
+      if ((Test-Path -LiteralPath "$PSCommandPath.go") -and !(Get-Process -Id $env:TEST_PARENT_PID -ErrorAction SilentlyContinue)) {
+        [IO.File]::WriteAllText("$PSScriptRoot/result", 'done')
+        exit 0
+      }
+      Start-Sleep -Milliseconds 100
+    }
+    exit 1
+  `)
+  const { execFileSync } = require('node:child_process')
+  execFileSync(process.execPath, ['-e', `
+    process.env.TEST_PARENT_PID = String(process.pid)
+    require(process.argv[1]).launchUpdate({ scriptPath: process.argv[2] })
+      .catch(error => { console.error(error); process.exitCode = 1 })
+  `, require.resolve('../templates/app/updater.cjs'), scriptPath], { timeout: 20000, windowsHide: true })
+  for (let i = 0; i < 60; i++) {
+    if (await fs.readFile(result, 'utf8').catch(() => '') === 'done') return
+    await new Promise(resolve => setTimeout(resolve, 100))
+  }
+  assert.fail('父进程退出后更新程序没有继续执行')
+})
+
+test('Windows 启动失败或确认超时不得交接安装', { skip: process.platform !== 'win32' }, async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'update-error-'))
+  t.after(() => fs.rm(dir, { recursive: true, force: true, maxRetries: 5 }))
+  const scriptPath = path.join(dir, 'failed.ps1')
+  await fs.writeFile(scriptPath, 'exit 0')
+  await assert.rejects(updater.launchUpdate({ scriptPath }), /提前退出/)
+  const slow = path.join(dir, 'slow.ps1')
+  await fs.writeFile(slow, 'Start-Sleep -Milliseconds 500')
+  await assert.rejects(updater.launchUpdate({ scriptPath: slow, timeout: 50 }), /超时/)
+  await assert.rejects(fs.access(slow + '.go'))
 })

@@ -104,26 +104,28 @@ async function checkUpdate({ baseUrl, platform, currentVersion }) {
   }
 }
 
-async function downloadInstaller({ url, destPath, sha256, sizeBytes, onProgress }) {
+async function downloadInstaller({ url, destPath, sha256, sizeBytes, onProgress, onVerify }) {
   await fsp.mkdir(path.dirname(destPath), { recursive: true })
   const temp = destPath + '.part'
   let response
   try {
     response = await openGet(url)
-    const hash = crypto.createHash('sha256')
     let bytes = 0
     const total = Number.isSafeInteger(sizeBytes) && sizeBytes > 0 ? sizeBytes : undefined
-    const hasher = new Transform({
+    const progress = new Transform({
       transform(chunk, _encoding, callback) {
-        hash.update(chunk)
         bytes += chunk.length
         if (onProgress) onProgress(bytes, total)
         callback(null, chunk)
       }
     })
-    await pipeline(response, hasher, fs.createWriteStream(temp))
-    const actual = hash.digest('hex')
+    await pipeline(response, progress, fs.createWriteStream(temp))
+    if (onVerify) await onVerify()
     if (total !== undefined && bytes !== total) throw new Error('更新包大小校验失败')
+    // 校验落盘文件，确保安装程序读取的内容与服务端摘要一致。
+    const hash = crypto.createHash('sha256')
+    for await (const chunk of fs.createReadStream(temp)) hash.update(chunk)
+    const actual = hash.digest('hex')
     if (actual !== String(sha256).toLowerCase()) throw new Error('更新包校验失败')
     await fsp.rename(temp, destPath)
     return { path: destPath, bytes, sha256: actual }
@@ -135,8 +137,9 @@ async function downloadInstaller({ url, destPath, sha256, sizeBytes, onProgress 
 
 // 启动器独立于主进程运行：等待应用完全退出后再静默覆盖安装，最后重启新版本。
 // 参数用单引号转义，避免安装路径或日志路径中的特殊字符破坏 PowerShell 语法。
-function buildLauncherScript({ installerPath, installDir, exePath, pid, logPath }) {
+function buildLauncherScript({ installerPath, installDir, exePath, pid, logPath, dark = false }) {
   const quote = (value) => "'" + String(value).replaceAll("'", "''") + "'"
+  const template = fs.readFileSync(path.join(__dirname, 'update-launcher.ps1'), 'utf8')
   return [
     "$ErrorActionPreference = 'Stop'",
     `$installer = ${quote(installerPath)}`,
@@ -144,45 +147,66 @@ function buildLauncherScript({ installerPath, installDir, exePath, pid, logPath 
     `$exe = ${quote(exePath)}`,
     `$log = ${quote(logPath)}`,
     `$waitPid = ${Number(pid) || 0}`,
-    'function Write-Log($msg) { Add-Content -LiteralPath $log -Value ("[" + (Get-Date -Format o) + "] " + $msg) -Encoding UTF8 }',
-    'try {',
-    '  Write-Log "等待应用退出 (PID=$waitPid)"',
-    '  for ($i = 0; $i -lt 60; $i++) {',
-    '    $alive = @(Get-Process -Id $waitPid -ErrorAction SilentlyContinue).Count -gt 0',
-    '    $exeRunning = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe }).Count -gt 0',
-    '    if (-not $alive -and -not $exeRunning) { break }',
-    '    Start-Sleep -Milliseconds 500',
-    '  }',
-    '  if (@(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe }).Count -gt 0) { throw "应用仍在运行，已中止更新" }',
-    '  Write-Log "开始静默安装"',
-    '  $proc = Start-Process -FilePath $installer -ArgumentList "/S /D=$installDir" -Wait -PassThru',
-    '  Write-Log "安装退出码 $($proc.ExitCode)"',
-    '  if ($proc.ExitCode -ne 0) { throw "安装失败，退出码 $($proc.ExitCode)" }',
-    '  Start-Sleep -Milliseconds 800',
-    '  Write-Log "启动新版本"',
-    '  Start-Process -FilePath $exe',
-    '  Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue',
-    '} catch {',
-    '  Write-Log ("更新失败: " + $_.Exception.Message)',
-    '  exit 1',
-    '}'
-  ].join('\r\n') + '\r\n'
+    dark ? '$dark = $true' : '$dark = $false',
+    template
+  ].join('\r\n')
 }
 
 async function writeUpdateLauncher(options) {
-  const scriptPath = options.scriptPath || path.join(path.dirname(options.logPath), 'dsh-update-launcher-' + process.pid + '.ps1')
+  const scriptPath = options.scriptPath || path.join(path.dirname(options.logPath), 'dsh-update-launcher-' + crypto.randomUUID() + '.ps1')
   await fsp.mkdir(path.dirname(scriptPath), { recursive: true })
-  await fsp.writeFile(scriptPath, buildLauncherScript(options), 'utf8')
+  // Windows PowerShell 5.1 通过 BOM 识别 UTF-8，避免中文路径和提示乱码。
+  await fsp.writeFile(scriptPath, '\uFEFF' + buildLauncherScript(options), { flag: 'wx' })
   return scriptPath
 }
 
-function launchUpdate({ scriptPath, powershell }) {
+function launchUpdate({ scriptPath, powershell, timeout = 15000, canQuit = () => true }) {
   const shell = powershell || path.join(process.env.WINDIR || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
-  const child = spawn(shell, [
-    '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath
-  ], { detached: true, stdio: 'ignore', windowsHide: true })
-  child.unref()
-  return child.pid
+  return new Promise((resolve, reject) => {
+    // Windows 直接 detached 启动 PowerShell 可能无日志退出；不 detached 又会
+    // 随父进程结束。用独立 cmd 等待脚本，禁用 AutoRun 和延迟展开。
+    // 路径只通过环境变量传递，固定命令不拼接安装包或用户目录名。
+    const cmd = path.join(process.env.WINDIR || 'C:\\Windows', 'System32', 'cmd.exe')
+    const child = spawn(cmd, [
+      '/d', '/v:off', '/s', '/c',
+      '""%DSH_UPDATE_SHELL%" -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File "%DSH_UPDATE_SCRIPT%""'
+    ], {
+      env: { ...process.env, DSH_UPDATE_SHELL: shell, DSH_UPDATE_SCRIPT: scriptPath },
+      detached: true, windowsHide: true, windowsVerbatimArguments: true,
+      stdio: 'ignore', cwd: path.dirname(scriptPath)
+    })
+    let finished = false
+    function finish(error) {
+      if (finished) return
+      finished = true
+      clearInterval(poll)
+      clearTimeout(deadline)
+      child.unref()
+      if (error) {
+        child.kill()
+        for (const suffix of ['', '.ready', '.error', '.go']) {
+          fsp.rm(scriptPath + suffix, { force: true }).catch(() => {})
+        }
+        reject(error)
+      } else resolve(child.pid)
+    }
+    const deadline = setTimeout(() => finish(new Error('更新窗口启动超时，请重试。')), timeout)
+    const poll = setInterval(() => {
+      try {
+        if (!fs.existsSync(scriptPath + '.ready')) return
+        if (!canQuit()) throw new Error('更新已取消。')
+        fs.writeFileSync(scriptPath + '.go', 'go', { flag: 'wx' })
+        finish()
+      } catch (error) { finish(error) }
+    }, 100)
+    child.once('error', finish)
+    child.once('exit', code => {
+      if (finished) return
+      let reason
+      try { reason = fs.readFileSync(scriptPath + '.error', 'utf8') } catch {}
+      finish(new Error(reason || '更新程序提前退出（退出码 ' + code + '），请检查 PowerShell 是否可用。'))
+    })
+  })
 }
 
 module.exports = {

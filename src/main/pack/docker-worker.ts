@@ -5,6 +5,7 @@ import type { PackConfig } from '../../shared/types'
 import { prepareMaterials } from './materials'
 import { assembleApp } from './assemble'
 import { buildInstaller } from './builder'
+import { withCacheMaintenance } from './cache-inventory'
 import { timed } from './cache'
 
 const send = (event: object) => console.log(process.env.DSH_EVENT_TOKEN + JSON.stringify(event))
@@ -26,7 +27,7 @@ async function main() {
   log('方德 DEB 校验通过（amd64）')
 }
 
-main().catch(error => {
+withCacheMaintenance(log, main).catch(error => {
   console.error(error)
   process.exitCode = 1
 })

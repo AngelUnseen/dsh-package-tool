@@ -57,6 +57,20 @@
         .close:hover { background: rgba(255, 255, 255, 0.08); }
       }
     }
+    body.update::before { background: transparent; }
+    .update main { box-shadow: 0 3px 15px #0002, inset 0 0 0 1px #80808036; }
+    .update header { -webkit-app-region: drag; }
+    .update button { -webkit-app-region: no-drag; }
+    .update #detail { opacity: .78; }
+    .update #actions { flex-direction: row-reverse; }
+    .update #actions button { flex: 1; }
+    #cancel { background: #80808018; }
+    #cancel:hover { background: #80808030; }
+    #track { margin-top: 20px; border-radius: 6px; height: 6px; background: #80808029; overflow: hidden; }
+    #fill { background: currentColor; height: 100%; border-radius: inherit; }
+    #fill.pending { width: 36%; animation: slide 1.3s ease-in-out infinite alternate; }
+    @keyframes slide { to { transform: translateX(178%); } }
+    @media (prefers-reduced-motion: reduce) { #fill.pending { animation: none; } }
   </style>
 </head>
 <body>
@@ -71,7 +85,8 @@
       </button>
     </header>
     <p id="detail"></p>
-    <div id="actions"><button id="ok" class="primary" type="button">确定</button></div>
+    <div id="track" role="progressbar" aria-label="更新进度" hidden><div id="fill"></div></div>
+    <div id="actions"><button id="ok" class="primary" type="button">确定</button><button id="cancel" type="button" hidden>取消</button></div>
   </main>
   <script>
     var params = new URLSearchParams(location.search)
@@ -80,19 +95,51 @@
     detailText.textContent = detail
     detailText.hidden = detail === ''
     var dialog = document.getElementById('dialog')
-    var close = function () {
+    var closeDialog = function () {
       if (window.aboutApi) window.aboutApi.close()
     }
-    document.getElementById('close').addEventListener('click', close)
-    document.getElementById('ok').addEventListener('click', close)
+    var ok = document.getElementById('ok')
+    var cancel = document.getElementById('cancel')
+    var locked = false
+    if (params.has('update')) {
+      document.body.classList.add('update')
+      document.title = '检查更新'
+      document.getElementById('title').textContent = '正在检查更新'
+      document.getElementById('actions').hidden = true
+      closeDialog = function () { if (!locked) window.updateApi.action('close') }
+      cancel.addEventListener('click', closeDialog)
+      window.updateApi.watch(function (state) {
+        locked = !!state.locked
+        document.getElementById('title').textContent = state.title
+        detailText.hidden = false
+        detailText.textContent = state.detail
+        document.getElementById('close').hidden = locked
+        document.getElementById('actions').hidden = state.progress !== undefined
+        cancel.hidden = !state.action
+        ok.textContent = state.action || '确定'
+        ok.onclick = state.action ? function () {
+          window.updateApi.action(state.command || 'install')
+        } : closeDialog
+        var track = document.getElementById('track')
+        track.hidden = state.progress === undefined
+        var fill = document.getElementById('fill')
+        fill.classList.toggle('pending', state.progress === -1)
+        fill.style.width = state.progress >= 0 ? state.progress + '%' : ''
+        if (state.progress >= 0) track.setAttribute('aria-valuenow', state.progress)
+        else track.removeAttribute('aria-valuenow')
+      })
+    } else {
+      ok.addEventListener('click', closeDialog)
+    }
+    document.getElementById('close').addEventListener('click', closeDialog)
     document.addEventListener('keydown', function (event) {
       if (event.key === 'Escape') {
         event.preventDefault()
-        close()
+        closeDialog()
         return
       }
       if (event.key !== 'Tab') return
-      var controls = Array.prototype.slice.call(document.querySelectorAll('button:not(:disabled)'))
+      var controls = Array.prototype.slice.call(document.querySelectorAll('button:not(:disabled):not([hidden]):not([hidden] *)'))
       if (controls.length === 0) {
         event.preventDefault()
         return

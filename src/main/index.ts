@@ -7,6 +7,7 @@ import { AUTH_METHODS, VERSION_RE, validHttpBaseUrl, validProfile } from '../sha
 import { DEFAULT_RELEASE, findRelease } from '../shared/releases'
 import { prepareMaterials } from './pack/materials'
 import { packProgress } from './pack/progress'
+import { withCacheMaintenance } from './pack/cache-inventory'
 import { manageCaches } from './pack/manage-caches'
 import { timed } from './pack/cache'
 import { assembleApp } from './pack/assemble'
@@ -136,11 +137,13 @@ async function runPack(config: PackConfig) {
       outputs = await timed(diagnostic, 'Docker 方德打包', () =>
         buildInDocker(stagingDir, config, app.getAppPath(), diagnostic, diagnostic, setPhase))
     } else {
-      await prepareMaterials(stagingDir, config, diagnostic, setPhase)
-      setPhase('assemble')
-      await timed(diagnostic, '组装应用模板', () => assembleApp(stagingDir, config, diagnostic, app.getAppPath()))
-      setPhase('dependencies')
-      outputs = await timed(diagnostic, '安装包构建进程', () => runBuilder(stagingDir, config, diagnostic, diagnostic, setPhase))
+      outputs = await withCacheMaintenance(diagnostic, async () => {
+        await prepareMaterials(stagingDir, config, diagnostic, setPhase)
+        setPhase('assemble')
+        await timed(diagnostic, '组装应用模板', () => assembleApp(stagingDir, config, diagnostic, app.getAppPath()))
+        setPhase('dependencies')
+        return timed(diagnostic, '安装包构建进程', () => runBuilder(stagingDir, config, diagnostic, diagnostic, setPhase))
+      })
     }
   } catch (error) {
     return { ok: false, error: failureMessage(error, '打包') }

@@ -7,3 +7,9 @@ contextBridge.exposeInMainWorld('loginApi', {
   submit: (payload) => ipcRenderer.invoke('login:submit', payload),
   clear: () => ipcRenderer.invoke('login:clear')
 })
+
+if (['win32', 'linux'].includes(process.platform)) {
+  window.addEventListener('DOMContentLoaded', () => {
+    document.documentElement.dataset.windowsTitlebar = ''
+  }, { once: true })
+}

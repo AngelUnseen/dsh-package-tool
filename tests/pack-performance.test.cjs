@@ -58,7 +58,7 @@ test('预构建应用只在模板、配置、物料与依赖一致时复用', as
   const first = await id()
   assert.equal(await id(), first)
   assert.notEqual(await snapshotId(dir, 'new'), first)
-  for (const file of ['app-config.json', 'main.js', 'workspace-picker.cjs', '_download/dsh.tgz']) {
+  for (const file of ['app-config.json', 'main.js', 'workspace-picker.cjs', 'about.html', 'about-preload.js', 'gate.css', 'update-launcher.ps1', '_download/dsh.tgz']) {
     const before = await id()
     await fs.appendFile(join(dir, file), 'changed')
     assert.notEqual(await id(), before)
@@ -299,4 +299,84 @@ test('界面动态合并并行下载，隐藏技术事件，忽略迟到的上�
   assert.deepEqual(late.map(event => event.stage), [1, 2])
   assert.equal(late[1].reused, true)
   assert.match(late[1].message, /已有|相同/)
+})
+
+const { planEviction, pruneCache, withCacheMaintenance } = require('../src/main/pack/cache-inventory')
+
+async function cachedSample(id, content, age) {
+  const file = await cache.publish(id, f => fs.writeFile(f, content))
+  const meta = join(cache.cacheRoot(), cache.key(id) + '.sha256')
+  const when = new Date(Date.now() - age * 60000)
+  await fs.utimes(meta, when, when)
+  return { file, meta }
+}
+
+test('旧缓存按校验命中时间保留应用、依赖各一份和两份安装包，下载物料保留', async t => {
+  await fixture(t)
+  const tar = Buffer.alloc(512)
+  tar.write('ustar', 257)
+  const old = await cachedSample('app-old', tar, 10)
+  const recent = await cachedSample('app-new', tar, 1)
+  const dep = await cachedSample('dep-old', 'node_modules/a', 10)
+  await cachedSample('dep-new', 'node_modules/b', 1)
+  await cachedSample('win-old', 'MZolder', 9)
+  await cachedSample('win', 'MZnew', 4)
+  await cachedSample('linux', '!<arch>\nnew', 2)
+  await cachedSample('python', 'PKexample', 12)
+  await cache.lookup('app-old', quiet)
+  const plan = await planEviction()
+  assert.deepEqual(plan.remove.map(item => item.kind).sort(), ['app', 'deps', 'installer'])
+  assert.equal(await withCacheMaintenance(quiet, async () => 'output'), 'output')
+  for (const pair of [recent, dep]) {
+    await assert.rejects(fs.access(pair.file))
+    await assert.rejects(fs.access(pair.meta))
+  }
+  assert.equal(await cache.lookup('app-old', quiet), old.file)
+  assert.equal(await cache.lookup('win-old', quiet), undefined)
+  for (const id of ['win', 'linux', 'dep-new', 'python']) assert.ok(await cache.lookup(id, quiet))
+  assert.equal((await planEviction()).remove.length, 0)
+})
+
+test('总量限制包含元数据，跨类别按最久未用顺序淘汰，保留输出与未知文件', async t => {
+  await fixture(t)
+  const root = cache.cacheRoot()
+  await cachedSample('node', 'zip', 4)
+  await cachedSample('installer', 'MZ', 3)
+  await cachedSample('deps', 'node_modules/x', 2)
+  const output = join(root, 'dsh-saved.exe')
+  await fs.writeFile(output, 'MZ')
+  const invalid = await cachedSample('bad', 'MZbad', 10)
+  await fs.writeFile(invalid.meta, 'broken')
+  const limit = 64 + 'node_modules/x'.length
+  const { remove, remaining } = await planEviction(root, limit)
+  assert.equal(remaining, limit)
+  assert.deepEqual(remove.map(entry => entry.kind), ['materials', 'installer'])
+  await pruneCache(quiet, root, limit)
+  assert.ok(await cache.lookup('deps', quiet))
+  assert.equal(await fs.readFile(output, 'utf8'), 'MZ')
+  assert.equal(await fs.readFile(invalid.file, 'utf8'), 'MZbad')
+  assert.equal(await fs.readFile(invalid.meta, 'utf8'), 'broken')
+})
+
+test('同一键的旧数据淘汰后仍能读取最新内容', async t => {
+  await fixture(t)
+  const first = await cachedSample('same', 'one', 3)
+  const last = await cachedSample('same', 'two', 1)
+  await pruneCache(quiet)
+  await assert.rejects(fs.access(first.file))
+  assert.equal(await cache.lookup('same', quiet), last.file)
+})
+
+test('打包失败和其他任务运行中不清理，最后成功的任务完成回收', async t => {
+  await fixture(t)
+  const old = await cachedSample('dep1', 'node_modules/a', 10)
+  await cachedSample('dep2', 'node_modules/b', 2)
+  await assert.rejects(withCacheMaintenance(quiet, async () => { throw new Error('failed') }), /failed/)
+  await fs.access(old.file)
+  await withCacheMaintenance(quiet, async () => {
+    await withCacheMaintenance(quiet, async () => {})
+    await fs.access(old.file)
+  })
+  await assert.rejects(fs.access(old.file))
+  assert.equal((await fs.readdir(cache.cacheRoot())).some(n => n.startsWith('.pack-')), false)
 })
