@@ -19,6 +19,8 @@ export interface AuthMethodSpec {
   directLoginPath: string
   /** 可用鉴权方式探测：GET，用于直连时取 provider */
   methodsPath: string
+  /** 会话归档上报：POST application/zip（复用登录 Cookie + XSRF） */
+  sessionArchivePath: string
 }
 
 export const AUTH_METHODS: AuthMethodSpec[] = [
@@ -29,7 +31,8 @@ export const AUTH_METHODS: AuthMethodSpec[] = [
     csrfPath: '/api/v1/auth/providers',
     localLoginPath: '/api/v1/auth/local/login',
     directLoginPath: '/api/v1/auth/direct/login',
-    methodsPath: '/api/v1/auth/methods'
+    methodsPath: '/api/v1/auth/methods',
+    sessionArchivePath: '/api/v1/dsh/sessions/archive'
   }
 ]
 

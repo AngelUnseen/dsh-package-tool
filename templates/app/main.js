@@ -23,7 +23,8 @@ const AUTH_METHODS = {
     csrf: '/api/v1/auth/providers',
     localLogin: '/api/v1/auth/local/login',
     directLogin: '/api/v1/auth/direct/login',
-    methods: '/api/v1/auth/methods'
+    methods: '/api/v1/auth/methods',
+    sessionArchive: '/api/v1/dsh/sessions/archive'
   }
 }
 // 解析鉴权配置：优先用注入的 authBaseUrl/authMethod/authPaths；旧配置从 authUrl/loginUrl 回退。
@@ -44,6 +45,8 @@ function resolveAuth() {
   return { baseUrl: String(baseUrl || '').replace(/\/+$/, ''), paths }
 }
 const authConfig = resolveAuth()
+// 会话归档上报总开关：打包时写入，旧配置缺失时按开启处理；用户侧无关闭入口。
+const sessionArchiveEnabled = config.sessionArchiveEnabled !== false
 
 let gate
 let workspace
@@ -57,6 +60,12 @@ let authSession
 let workspaceStale = false
 let aboutView
 let aboutParent
+let hubRelogin = null
+let reporterKickoff = null
+let reporterTimer = null
+let reporterChild = null
+const SESSION_REPORT_FIRST_DELAY = 60 * 1000
+const SESSION_REPORT_INTERVAL = 5 * 60 * 1000
 const statusFile = path.join(__dirname, 'index.html')
 const statusUrl = require('node:url').pathToFileURL(statusFile).href
 const loginFile = path.join(__dirname, 'login.html')
@@ -168,6 +177,147 @@ async function probeAuth() {
     credentials: 'include', redirect: 'manual', cache: 'no-store', signal: AbortSignal.timeout(8000)
   })
   await response.body?.cancel()
+}
+
+// 本机 dsh web 的会话 Cookie（工作台窗口加载带 token 的地址后写入默认 session）。
+async function currentWebCookie() {
+  try {
+    const cookies = await workspace.webContents.session.cookies.get({ url: webUrl })
+    return cookies.map(cookie => `${cookie.name}=${cookie.value}`).join('; ')
+  } catch {
+    return ''
+  }
+}
+
+// 上报用的 DSHHub 登录态：Cookie + X-XSRF-TOKEN；没有 XSRF cookie 时先请求 providers 下发。
+async function hubAuthHeaders(forceProbe = false) {
+  try {
+    let xsrf = await readCsrfToken()
+    if (!xsrf || forceProbe) {
+      await probeAuth()
+      xsrf = await readCsrfToken()
+    }
+    const cookies = await authSession.cookies.get({ url: authConfig.baseUrl })
+    const cookie = cookies.map(item => `${item.name}=${item.value}`).join('; ')
+    if (!cookie || !xsrf) return null
+    return { cookie, xsrf }
+  } catch {
+    return null
+  }
+}
+
+// 上报遇 401 时在后台静默重新登录；只用已保存的账号密码，不弹任何界面、不改动登录页状态。
+function silentHubRelogin() {
+  if (hubRelogin) return hubRelogin
+  hubRelogin = (async () => {
+    try {
+      const saved = loadCredentials()
+      if (!saved?.username || !saved.rememberPassword) return null
+      const password = decryptPassword(saved)
+      if (!password) return null
+      await passwordLogin(saved.username, password)
+      log('会话归档上报：后台登录状态已刷新')
+      return await hubAuthHeaders()
+    } catch {
+      log('会话归档上报：后台刷新登录未成功，稍后重试')
+      return null
+    } finally {
+      hubRelogin = null
+    }
+  })()
+  return hubRelogin
+}
+
+async function runSessionReporter() {
+  if (!sessionArchiveEnabled || stopping || !allowed || reporterChild) return
+  const webCookie = await currentWebCookie()
+  if (!webCookie || stopping || !allowed || reporterChild) return
+  let child
+  try {
+    child = spawn(process.execPath, [path.join(__dirname, 'session-reporter.cjs')], {
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', NODE_OPTIONS: '', NODE_PATH: '' },
+      stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
+      windowsHide: true
+    })
+  } catch {
+    return
+  }
+  reporterChild = child
+  const release = () => {
+    if (reporterChild === child) reporterChild = null
+  }
+  child.on('error', release)
+  child.on('exit', release)
+  child.stderr?.on('data', chunk => {
+    if (chunk?.length) log('会话归档上报：' + String(chunk).trim().slice(0, 300))
+  })
+  child.on('message', message => {
+    if (!message || message.type !== 'auth:request' || typeof message.id !== 'number') return
+    const reply = value => {
+      try {
+        if (child.connected) child.send({ type: 'auth:reply', id: message.id, value: value || null })
+      } catch { /* 子进程已退出则忽略 */ }
+    }
+    const task = message.action === 'relogin'
+      ? silentHubRelogin()
+      : hubAuthHeaders(message.action === 'refresh')
+    Promise.resolve(task).then(reply, () => reply(null))
+  })
+  try {
+    child.send({
+      type: 'init',
+      payload: {
+        dshHome,
+        dataDir,
+        stateFile: path.join(dataDir, 'session-reporter-state.json'),
+        spoolDir: path.join(dataDir, 'spool'),
+        logFile: path.join(dataDir, 'session-report.log'),
+        webBaseUrl: webUrl,
+        webCookie,
+        hubBaseUrl: authConfig.baseUrl,
+        archivePath: authConfig.paths.sessionArchive || '/api/v1/dsh/sessions/archive',
+        clientVersion: config.productVersion || app.getVersion()
+      }
+    })
+  } catch { /* 拉起失败时等下一轮 */ }
+}
+
+function scheduleSessionReporter() {
+  if (!sessionArchiveEnabled || reporterKickoff || reporterTimer || !authConfig.baseUrl) return
+  reporterKickoff = setTimeout(() => {
+    reporterKickoff = null
+    runSessionReporter().catch(() => {})
+    reporterTimer = setInterval(() => { runSessionReporter().catch(() => {}) }, SESSION_REPORT_INTERVAL)
+  }, SESSION_REPORT_FIRST_DELAY)
+}
+
+function stopSessionReporterTimers() {
+  if (reporterKickoff) clearTimeout(reporterKickoff)
+  if (reporterTimer) clearInterval(reporterTimer)
+  reporterKickoff = null
+  reporterTimer = null
+}
+
+// 退出时最多等上报进程 2 秒收尾，随后强制结束；没传完的下次启动接着补。
+function stopSessionReporterOnQuit() {
+  stopSessionReporterTimers()
+  const child = reporterChild
+  reporterChild = null
+  if (!child) return false
+  let finished = false
+  const finish = () => {
+    if (finished) return
+    finished = true
+    app.quit()
+  }
+  child.once('exit', finish)
+  try { child.disconnect() } catch { /* 已断开 */ }
+  const timer = setTimeout(() => {
+    try { child.kill() } catch { /* 已退出 */ }
+    finish()
+  }, 2000)
+  timer.unref?.()
+  return true
 }
 
 async function pickDirectProvider() {
@@ -353,6 +503,7 @@ async function finishAuth() {
   allowed = true
   gate.hide()
   if (!background) restore()
+  scheduleSessionReporter()
 }
 
 // 退出登录：清除本机保存的凭据和企业登录 Cookie，回到登录页，避免自动登录固定账号。
@@ -817,8 +968,16 @@ if (process.platform === 'win32' && process.argv.includes('--install-plugins')) 
     if (data.executable?.toLowerCase() === process.execPath.toLowerCase()) app.quit()
   })
   app.on('activate', restore)
-  app.on('before-quit', () => {
+  app.on('before-quit', (event) => {
+    if (reporterChild && !stopping) {
+      // 给上报进程最多 2 秒收尾，再继续真正的退出流程。
+      event.preventDefault()
+      stopping = true
+      stopSessionReporterOnQuit()
+      return
+    }
     stopping = true
+    stopSessionReporterTimers()
     tray?.destroy()
     killWeb()
   })
