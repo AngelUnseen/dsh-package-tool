@@ -20,6 +20,12 @@ Var desktopBox
 Var menuBox
 Var desktopChoice
 Var menuChoice
+!macro identify
+  ${StdUtils.HashText} $R8 "SHA2-256" "$INSTDIR"
+  StrCpy $R9 $R8 8
+  SetShellVarContext current
+  SetRegView 64
+!macroend
 Page custom ChooseFolder CheckDestination
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_RUN "$INSTDIR\${EXE}"
@@ -49,7 +55,7 @@ Function ChooseFolder
   ${NSD_CreateBrowseButton} 79% 19u 18% 17u "浏览…"
   Pop $browse
   ${NSD_OnClick} $browse BrowseParent
-  ${NSD_CreateLabel} 3% 41u 94% 20u "请选择空文件夹，或输入新文件夹的完整路径。"
+  ${NSD_CreateLabel} 3% 41u 94% 20u "请选择安装目录；更新已安装版本时直接选原目录即可。"
   Pop $0
   ${NSD_CreateGroupBox} 0 74u 100% 58u "快捷方式"
   Pop $0
@@ -98,6 +104,10 @@ Function CheckDestination
     SetErrorLevel 2
     Abort
   check:
+  ; 同一目录已有本应用的安装记录时允许覆盖升级；其他非空目录仍拒绝，保护已有数据。
+  !insertmacro identify
+  ReadRegStr $1 HKCU "${KEY}" "InstallLocation"
+  StrCmp "$1" "$INSTDIR" done
   IfFileExists "$INSTDIR\*.*" 0 done
   FindFirst $0 $1 "$INSTDIR\*.*"
   loop:
@@ -105,7 +115,7 @@ Function CheckDestination
     StrCmp $1 "." next
     StrCmp $1 ".." next
     FindClose $0
-    MessageBox MB_ICONSTOP|MB_OK "目录中已有文件。为保护已有数据，请选择空文件夹。" /SD IDOK
+    MessageBox MB_ICONSTOP|MB_OK "目录中已有文件。请选择本应用的安装目录以更新，或选择空文件夹。" /SD IDOK
     SetErrorLevel 2
     Abort
   next:
@@ -115,13 +125,6 @@ Function CheckDestination
     FindClose $0
   done:
 FunctionEnd
-
-!macro identify
-  ${StdUtils.HashText} $R8 "SHA2-256" "$INSTDIR"
-  StrCpy $R9 $R8 8
-  SetShellVarContext current
-  SetRegView 64
-!macroend
 
 Function CheckRunning
   retry:
@@ -205,6 +208,14 @@ Section "Install"
   IfErrors fail
   SetDetailsPrint both
   DetailPrint "正在安装到 $INSTDIR"
+  !insertmacro identify
+  ReadRegStr $0 HKCU "${KEY}" "DisplayVersion"
+  StrCmp $0 "" fresh
+  DetailPrint "检测到已安装版本 $0，正在升级到 ${VERSION}（用户数据保留）。"
+  Goto versionDone
+  fresh:
+  DetailPrint "正在安装 ${PRODUCT_NAME} ${VERSION}"
+  versionDone:
   Nsis7z::Extract "$PLUGINSDIR\app.7z"
   IfErrors fail
   IfFileExists "$INSTDIR\${EXE}" 0 fail
@@ -213,7 +224,6 @@ Section "Install"
   IfFileExists "$INSTDIR\resources\runtime\cli\plugin-launcher.js" 0 fail
   WriteUninstaller "$INSTDIR\${UNEXE}"
   IfErrors fail
-  !insertmacro identify
   WriteRegStr HKCU "${KEY}" "DisplayName" "${PRODUCT_NAME} (离线版 $R9)"
   WriteRegStr HKCU "${KEY}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "${KEY}" "InstallLocation" "$INSTDIR"

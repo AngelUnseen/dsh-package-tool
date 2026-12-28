@@ -12,6 +12,7 @@ app.setPath('userData', dataDir)
 if (process.platform === 'win32') app.setAppUserModelId('com.internal.dsh.offline')
 const { dshHome, dshLauncher, childEnv, prepareProfile, installPlugins } =
   require('./runtime.cjs')(packagedResources, dataDir, log)
+const updater = require('./updater.cjs')
 const host = config.webHost || '127.0.0.1'
 const port = Number(config.webPort || 3080)
 const webUrl = `http://${host}:${port}`
@@ -730,6 +731,78 @@ function setupAboutIpc() {
   })
 }
 
+let updating = false
+async function checkForUpdates() {
+  if (updating || process.platform !== 'win32') return
+  updating = true
+  const { dialog } = require('electron')
+  try {
+    if (!authConfig.baseUrl) {
+      dialog.showMessageBox({ type: 'warning', title: '检查更新', message: '未配置更新地址，无法检查更新。', buttons: ['确定'] })
+      return
+    }
+    let info
+    try {
+      info = await updater.checkUpdate({
+        baseUrl: authConfig.baseUrl,
+        platform: process.platform,
+        currentVersion: config.productVersion
+      })
+    } catch (error) {
+      log('检查更新失败：' + error.message)
+      dialog.showMessageBox({ type: 'warning', title: '检查更新', message: '无法检查更新，请检查内网连接后重试。', buttons: ['确定'] })
+      return
+    }
+    if (!info) {
+      dialog.showMessageBox({ type: 'info', title: '检查更新', message: `当前已是最新版本（${config.productVersion}）。`, buttons: ['确定'] })
+      return
+    }
+    const choice = await dialog.showMessageBox({
+      type: 'info', title: '检查更新',
+      message: `发现新版本 ${info.version}，是否立即更新？`,
+      detail: '更新过程中应用将自动退出并重启。',
+      buttons: ['立即更新', '取消'], defaultId: 0, cancelId: 1
+    })
+    if (choice.response !== 0) return
+    const destPath = path.join(app.getPath('temp'), 'dsh-update', info.fileName)
+    tray?.setToolTip('正在下载更新包 0%')
+    try {
+      await updater.downloadInstaller({
+        url: info.downloadUrl,
+        destPath,
+        sha256: info.sha256,
+        sizeBytes: info.sizeBytes,
+        onProgress: (bytes, total) => {
+          const percent = total ? Math.min(100, Math.floor(bytes * 100 / total)) : 0
+          tray?.setToolTip(`正在下载更新包 ${percent}%`)
+        }
+      })
+    } catch (error) {
+      log('下载更新包失败：' + error.message)
+      dialog.showMessageBox({ type: 'warning', title: '检查更新', message: '更新包下载或校验失败，当前版本未受影响。', buttons: ['确定'] })
+      return
+    } finally {
+      tray?.setToolTip('DeepSeek Harness')
+    }
+    const logPath = path.join(app.getPath('temp'), 'dsh-update.log')
+    const scriptPath = await updater.writeUpdateLauncher({
+      installerPath: destPath,
+      installDir: path.dirname(process.execPath),
+      exePath: process.execPath,
+      pid: process.pid,
+      logPath,
+      scriptPath: path.join(app.getPath('temp'), 'dsh-update-launcher-' + process.pid + '.ps1')
+    })
+    log('已准备更新启动器，准备退出并安装新版本…')
+    updater.launchUpdate({ scriptPath })
+    app.quit()
+  } catch (error) {
+    log('更新流程异常：' + error.message)
+  } finally {
+    updating = false
+  }
+}
+
 function attachWorkspaceCaption(win) {
   const contents = win.webContents
   const trusted = event => event.sender === contents && event.senderFrame === contents.mainFrame &&
@@ -811,11 +884,14 @@ function attachWorkspaceCaption(win) {
   }
   const popup = async (event, name, x, y) => {
     if (!trusted(event) || !['app', 'edit'].includes(name) || ![x, y].every(Number.isFinite)) return
-    // 应用菜单：原生有关于/设置/检查更新/管理 dsh 命令/开发者工具/退出；
-    // 离线打包壳没有更新服务与命令管理器，只保留能落地的四项。
+    // 应用菜单：原生有关于/检查更新/设置/管理 dsh 命令/开发者工具/退出；
+    // 离线打包壳没有命令管理器，检查更新走内网 DSHHub 接口（当前仅 Windows）。
     const items = name === 'app' ? [
       { label: '关于 DeepSeek Harness', click: () => showAboutDialog(win) },
       { type: 'separator' },
+      ...(process.platform === 'win32'
+        ? [{ label: '检查更新…', click: () => checkForUpdates().catch(error => log('检查更新异常：' + error.message)) }]
+        : []),
       { label: '设置…', click: openSettings },
       { type: 'separator' },
       { label: '开发者工具', role: 'toggleDevTools' },
