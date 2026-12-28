@@ -51,6 +51,9 @@ function normalizeConfig(input: unknown, loading = false): PackConfig {
     } else if (key === 'authMethod') {
       if (AUTH_METHODS.some((m) => m.id === value)) config.authMethod = value as AuthMethod
       else if (!loading) throw new Error('请选择有效的鉴权方式')
+    } else if (key === 'sessionArchiveEnabled') {
+      // 打包开关；旧配置缺失或非法时沿用默认值（开启）。
+      config[key] = typeof value === 'boolean' ? value : DEFAULT_CONFIG.sessionArchiveEnabled
     } else if (typeof value === 'string') {
       (config as unknown as Record<string, string>)[key] = value.trim()
     } else if (!loading && key !== 'pnpmVersion' && key !== 'pythonVersion') {
@@ -94,7 +97,7 @@ async function saveConfig(config: PackConfig) {
 function validate(config: PackConfig): string | null {
   if (!VERSION_RE.test(config.productVersion)) return '请填写有效的应用版本，例如 1.0.0'
   if (!findRelease(config.dshVersion)) return '请选择有效的 dsh 版本'
-  if (!config.authBaseUrl.trim()) return '请填写内网鉴权地址'
+  if (!config.authBaseUrl.trim()) return '请填写 DSHHub 地址'
   if (!AUTH_METHODS.some((m) => m.id === config.authMethod)) return '请选择有效的鉴权方式'
   if (config.npmRegistry && !validHttpBaseUrl(config.npmRegistry)) return '请填写有效的 HTTP(S) npm 仓库地址'
   if (!validProfile(config.profile)) return '请填写有效的 profile 目录名'
@@ -102,7 +105,7 @@ function validate(config: PackConfig): string | null {
     return config.packageType === 'windows-exe' ? '请在 Windows 上制作 Windows 安装包。' : '请在 Linux 或装有 Docker Desktop 的 Windows 上制作方德安装包。'
   }
   if (!config.outputDir.trim()) return '请选择输出目录'
-  if (!validHttpBaseUrl(config.authBaseUrl)) return '请填写有效的 HTTP(S) 鉴权地址'
+  if (!validHttpBaseUrl(config.authBaseUrl)) return '请填写有效的 HTTP(S) DSHHub 地址'
   return null
 }
 

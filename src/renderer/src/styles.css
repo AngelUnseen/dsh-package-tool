@@ -173,6 +173,25 @@ body {
 }
 .textarea { resize: vertical; min-height: 74px; line-height: 1.6; }
 
+/* switch field (会话归档上报打包开关) */
+.switch-field { grid-column: 1 / -1; }
+.switch-row { display: flex; align-items: center; gap: 10px; }
+.switch {
+  position: relative; width: 38px; height: 22px; flex: none; padding: 0;
+  border: 1px solid var(--line-strong); border-radius: 999px; background: var(--surface-3);
+  cursor: pointer; transition: background .18s var(--ease), border-color .18s var(--ease);
+}
+.switch::after {
+  content: ''; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px;
+  border-radius: 50%; background: var(--surface); box-shadow: var(--shadow-1);
+  transition: transform .18s var(--ease);
+}
+.switch[aria-checked="true"] { background: var(--brand); border-color: var(--brand); }
+.switch[aria-checked="true"]::after { transform: translateX(16px); }
+.switch:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--brand-ring); }
+.switch:disabled { cursor: not-allowed; opacity: .55; }
+.switch-hint { font-size: 12.5px; color: var(--ink-3); }
+
 /* tag / chip input for plugins */
 .tag-input {
   display: flex; flex-wrap: wrap; align-items: center; gap: 6px;

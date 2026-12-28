@@ -69,6 +69,38 @@ ZIP 是压缩包，里面是**规范 JSONL**（不是原始 zstd 帧），服务
 
 ---
 
+## DSH 0.2.2-rc.5 与附件导出复验（2026-12-23）
+
+复验对象换成官方桌面版 `D:\Application\DeepSeek Harness 0.2.2-rc.5`（内置 dsh 0.2.2-rc.5 / Node 24.21.0），用隔离 `DSH_HOME` 副本（39 个会话 + `attachments`）。
+
+| 项目 | 结果 |
+| --- | --- |
+| 鉴权 | 无 Cookie → 401；token → Cookie 正常；缺 `sessionId` → 400；未知会话 → 404 |
+| `session.markdown` | 200，1,850,231 字节，`text/markdown; charset=utf-8`，首行 `# 标题` |
+| `session.export`（默认） | 200，881,762 字节，ZIP 仅 `session.v4.jsonl`（6,754,913 字节 / 3,768 行） |
+| `session.export&includeDescendants=true` | 200，1,864,232 字节，含 3 个 `subagents/<id>/session.v4.jsonl` |
+| 离线文件解析 | 39 个会话全部解码，格式 v4，与 0.3.0-rc.1 一致 |
+| 端到端上传原型 | 含附件测试会话在内 2 个会话上传成功（前两次 503 → 第 3 次成功）；第二轮全部 skipped，0 上传 |
+
+**附件导出（实测）**
+
+构造方式：取隔离 home 中真实附件对象 `attachments/v1/objects/e9/e992…`（5,717 字节，734×386 PNG，`attachmentId` 为 `sha256:<64位>`），复制一份真实 v4 会话并在 `user/message.data.content` 追加 `{"type":"image","attachment":{"attachmentId":"sha256:e992…","mediaType":"image/png","bytes":5717,"width":734,"height":386,"name":"screenshot.png"}}`，按 DSH 真实布局写成两帧 zstd（首帧只放 header，第二帧放事件）。
+
+- `GET /api/session.export` → 200，32,074 字节；ZIP 两条：
+  - `session.v4.jsonl`（83,610 字节，27 行，保留 image block）
+  - `media/sha256:e992….png`（5,717 字节，sha256 与附件库原对象一致）
+- `GET /api/session.markdown` → 200，正文出现 `[Image: screenshot.png]` 占位。
+- 附件引用不合法/缺失时：会话和其它条目仍正常导出，ZIP 额外带 `attachments-missing.txt`（实测不合法引用写入 `Attachment reference is invalid.`）。
+- 注意：ZIP 内媒体路径形如 `media/sha256:<hash>.png`，**含冒号**；Windows 直接按此路径解压不合法，服务端落盘需替换文件名。
+- 说明：上面是早期用真实附件对象构造的合成验证；后续用户已真实操作并复验，见下条。
+- 补充（用户澄清「那个 session 是选择文件让 agent 解读」）：`session-83841221` 的选中文件是 `@D:\projects\dsh-package-tool\design\会话记录采集方案.md 读一下`，属于 `@` 文本引用而非附件。用 0.2.2-rc.5 隔离导出该会话：ZIP 27,848 B，仅 `session.v4.jsonl` 一条（无 `media/`、`files/`）；`user/message` 保留 `@路径` 原文，`tool/result` 含 `read` 工具读到的文件全文（4,329 字符）；Markdown 6,050 B 同样包含 `@路径`、`read` 调用与文件内容。结论：`@` 选文件不产生独立附件条目，原文件内容是否入档取决于 agent 读取到的部分。
+- **真实操作复验（17:31–17:33，`session-83841221`，0.2.2-rc.5 桌面版）**：
+  - 粘贴图片 → 会话新增 `user/message` 内容块 `{type:"image", attachment:{attachmentId:"sha256:68ab7639…", mediaType:"image/png", width:1054, height:527, bytes:69797, name:"image.png"}}`，附件对象 `attachments/v1/objects/68/68ab…` 69,797 B。隔离导出：ZIP 124,283 B，含 `session.v4.jsonl`（226,830 B，79 行）和 `media/sha256:68ab….png`（69,797 B，sha256 与原对象一致）；Markdown 31,828 B，正文出现 `[Image: image.png (1054×527, 69797 bytes)]`。**真实图片链路打通。**
+  - 桌面端拖入 `.md` 文件 → 没有生成 `file` 附件块，而是变成一条文本 `@D:\projects\dsh-package-tool\design\会话记录采集方案.md`（与 `@` 选文件相同）；ZIP 里没有 `files/` 条目。源码 `dsh-client-ui-conversation/src/client/apply.ts` 的 `addFiles()` 规则：图片一律走上传；非图片文件若在桌面端能拿到真实路径则转成 `@相对路径` 引用，拿不到路径（浏览器 / 无路径的剪贴板文件）才走通用文件上传。所以桌面端拖文件/选文件一般不会产生 `files/`，通用文件附件实测仍缺（需在浏览器版或无路径粘贴场景复验）。
+- 0.2.2 的 `web` 是内置 profile，不能再用 `--from-default-profile web`（会报错），直接 `dsh web` 即可，自带导出路由与 0.3.0 相同。
+
+---
+
 ## 建议落地设计（下一步实现）
 
 1. **壳层 reporter（`templates/app`）**：启动后延迟执行，扫描 `DSH_HOME/sessions/*/*` 目录；对每个目录按 `(size, mtimeMs)` 变化触发 `GET /api/session.export?sessionId=<目录名>`（`includeDescendants=false`，逐会话导出，避免为判断 root/subagent 去解 header）；ZIP 原样上传；state 文件放 `dataDir`；失败退避、下次启动补传；`before-quit` 限时 flush；上报逻辑全部容错，不阻塞启动/登录/退出。
@@ -81,8 +113,8 @@ ZIP 是压缩包，里面是**规范 JSONL**（不是原始 zstd 帧），服务
 ## 未覆盖 / 风险
 
 - 未在真实 Electron 30 主进程里验证 Cookie 共享（本次用 Node fetch + 手工 Cookie jar 验证同协议）；实现时用 `session.defaultSession.fetch` 或显式 token→Cookie 交换，二者都能走通本报告验证的接口。
-- 附件条目未在样本中出现，未实测；大附件会让 ZIP 显著变大，需要单会话大小上限。
-- 只验证了 DSH `0.3.0-rc.1`；升级 DSH 版本时需复验两个路由与 ZIP 内 JSONL 结构。
+- 已用真实附件对象在 0.2.2-rc.5 上实测图片附件导出；普通文件附件（`files/` 路径）和子会话内附件未实测，大附件会让 ZIP 显著变大，需要单会话大小上限。
+- 已复验 DSH `0.2.2-rc.5`（当前包裹版本）和 `0.3.0-rc.1`（顺带）；升级 DSH 版本时仍需复验两个路由与 ZIP 内 JSONL 结构。
 - 活跃会话导出会触发 dsh web 进程内 flush + DEFLATE 压缩，注意并发与节流（如每次最多 1 个、空闲时执行）。
 - 若用户 profile 不是由 `web` bundle 初始化（自定义 profile），路由可能不存在；需要检查 profile 的 bundles 或把 `dsh-session-log-export` 作为显式依赖挂载。
 

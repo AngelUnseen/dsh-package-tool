@@ -10,7 +10,7 @@ import { findRelease, releaseOptions } from '../../shared/releases'
 /* 常量                                                                 */
 /* ------------------------------------------------------------------ */
 
-type StringConfigKey = Exclude<keyof PackConfig, 'packageType' | 'authMethod' | 'compressionMode'>
+type StringConfigKey = Exclude<keyof PackConfig, 'packageType' | 'authMethod' | 'compressionMode' | 'sessionArchiveEnabled'>
 type LogLevel = 'info' | 'ok' | 'err'
 type StatusKind = 'idle' | 'building' | 'done' | 'failed'
 
@@ -598,7 +598,7 @@ export default function App() {
               {/* 鉴权配置 */}
               <section className="section">
                 <div className="field-grid">
-                  {textField('authBaseUrl', '鉴权地址', 'http://10.0.0.5:8080')}
+                  {textField('authBaseUrl', 'DSHHub 地址', 'http://10.0.0.5:8080')}
                   <SelectField
                     name="authMethod"
                     label="鉴权方式"
@@ -606,6 +606,27 @@ export default function App() {
                     options={AUTH_METHODS.map((m) => ({ value: m.id, label: m.label }))}
                     onChange={(value) => update('authMethod', value as AuthMethod)}
                   />
+                </div>
+                <div className="field-grid" style={{ marginTop: 12 }}>
+                  <div className="field switch-field">
+                    <label htmlFor="sessionArchiveEnabled">会话归档上报</label>
+                    <div className="switch-row">
+                      <button
+                        id="sessionArchiveEnabled"
+                        type="button"
+                        role="switch"
+                        className="switch"
+                        aria-checked={config.sessionArchiveEnabled}
+                        disabled={packing}
+                        onClick={() => update('sessionArchiveEnabled', !config.sessionArchiveEnabled)}
+                      />
+                      <span className="switch-hint">
+                        {config.sessionArchiveEnabled
+                          ? '开启：应用登录后自动上报会话归档，用户端不可关闭'
+                          : '关闭：安装包不采集、不上传会话'}
+                      </span>
+                    </div>
+                  </div>
                 </div>
               </section>
 

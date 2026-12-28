@@ -31,13 +31,16 @@ export async function assembleApp(stagingDir: string, config: PackConfig, log: L
     productVersion: config.productVersion,
     authBaseUrl: config.authBaseUrl,
     authMethod: config.authMethod,
+    // 打包开关：关闭后生成的应用不启动会话归档上报进程（用户侧不可改）。
+    sessionArchiveEnabled: config.sessionArchiveEnabled,
     // 注入所选鉴权方式的接口路径，生成应用按此发请求；同协议的新方式无需改应用代码。
     authPaths: {
       me: method.mePath,
       csrf: method.csrfPath,
       localLogin: method.localLoginPath,
       directLogin: method.directLoginPath,
-      methods: method.methodsPath
+      methods: method.methodsPath,
+      sessionArchive: method.sessionArchivePath
     },
     profile: config.profile,
     npmRegistry: config.npmRegistry,
