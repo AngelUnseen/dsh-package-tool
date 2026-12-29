@@ -435,7 +435,7 @@ function clearCredentials() {
   try { fs.rmSync(credentialsFile, { force: true }) } catch { /* 清理失败不影响流程 */ }
 }
 
-// 注销/退出登录：保留账号，仅清除密码与自动登录偏好，下次登录只需补输密码。
+// 退出账号：保留账号，仅清除密码与自动登录偏好，下次登录只需补输密码。
 function clearSavedPassword() {
   const saved = loadCredentials()
   if (saved?.username) saveCredentials({ username: saved.username })
@@ -519,10 +519,10 @@ function workspaceHomeUrl() {
 }
 
 // 鉴权通过后的统一收尾：等待预热、放行工作台。
-async function finishAuth() {
+async function finishAuth(silent = false) {
   if (stopping || webError || allowed) return
   // 阶段 3：预热期间展示准备工作台
-  await showStatus('正在准备工作台…')
+  if (!silent) await showStatus('正在准备工作台…')
   await warmup
   if (stopping || webError) return
   if (workspaceStale) {
@@ -535,7 +535,7 @@ async function finishAuth() {
   scheduleSessionReporter()
 }
 
-// 退出登录：保留账号、清除本机保存的密码和企业登录 Cookie，回到登录页，避免自动登录固定账号。
+// 退出账号：保留账号、清除本机保存的密码和企业登录 Cookie，回到登录页，避免自动登录固定账号。
 async function logout() {
   if (stopping || !allowed) return
   closeAbout()
@@ -544,7 +544,7 @@ async function logout() {
   workspaceStale = true
   loginError = ''
   clearSavedPassword()
-  log('用户注销')
+  log('退出账号')
   if (workspace && !workspace.isDestroyed()) {
     workspace.setSkipTaskbar(true)
     workspace.hide()
@@ -552,7 +552,7 @@ async function logout() {
     workspace.loadURL('about:blank').catch(() => {})
   }
   gate.show()
-  await showStatus('正在注销…')
+  await showStatus('正在退出账号…')
   try {
     await authSession.clearStorageData()
   } catch (error) {
@@ -563,11 +563,15 @@ async function logout() {
   gate.focus()
 }
 
-// 鉴权失败只更新登录窗口。所有重试共享同一个预热任务。
-async function authorize() {
+// 静默模式只确认服务端登录态，不切换 gate 页面；用于托盘恢复时避免登录页与状态页之间闪烁。
+async function authorize(silent = false) {
   if (checking || stopping || webError || allowed) return
   checking = true
   try {
+    if (silent) {
+      if (await isLoggedIn()) await finishAuth(true)
+      return
+    }
     // 阶段 1：检查登录状态
     const status = showStatus('正在检查登录状态…')
     if (!background) gate.show()
@@ -591,9 +595,11 @@ async function authorize() {
   } catch (error) {
     if (!stopping && !webError) {
       log(error.message)
-      // 鉴权异常退回登录窗口，原因由 bootstrap 回填到登录页错误条。
-      loginError = error.message
-      await gate.loadFile(loginFile)
+      if (!silent) {
+        // 鉴权异常退回登录窗口，原因由 bootstrap 回填到登录页错误条。
+        loginError = error.message
+        await gate.loadFile(loginFile)
+      }
     }
   } finally {
     checking = false
@@ -673,7 +679,7 @@ function restore() {
   if (target.isMinimized()) target.restore()
   target.show()
   target.focus()
-  if (!allowed && !checking && !webError) authorize().catch(log)
+  if (!allowed && !checking && !webError) authorize(true).catch(log)
 }
 
 const aboutFile = path.join(__dirname, 'about.html')
@@ -1014,8 +1020,8 @@ function attachWorkspaceCaption(win) {
       { label: '设置…', click: openSettings },
       { label: '开发者工具', role: 'toggleDevTools' },
       { type: 'separator' },
-      { label: '注销', click: () => { logout().catch(error => log('注销失败：' + error.message)) } },
-      { label: '退出', click: () => app.quit() }
+      { label: '退出账号', click: () => { logout().catch(error => log('退出账号失败：' + error.message)) } },
+      { label: '退出 DeepSeek Harness', click: () => app.quit() }
     ] : [
       editItem('撤销', 'Ctrl+Z', 'Z', ['control']),
       editItem('重做', 'Ctrl+Y', 'Y', ['control']),
@@ -1154,7 +1160,7 @@ function setupTray() {
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: '打开 DeepSeek Harness', click: restore },
     { type: 'separator' },
-    { label: '退出', click: () => app.quit() }
+    { label: '退出 DeepSeek Harness', click: () => app.quit() }
   ]))
   tray.on('click', restore)
 }

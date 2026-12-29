@@ -160,10 +160,10 @@ test('主进程菜单模板：应用含设置项，编辑发真实按键，设�
     assert.deepEqual(Array.from(items, item => item.label || item.type), [
       '关于 DeepSeek Harness', ...(arch === 'x64' ? ['检查更新…'] : []),
       'separator', '设置…', '开发者工具',
-      'separator', '注销', '退出'
+      'separator', '退出账号', '退出 DeepSeek Harness'
     ])
   }
-  assert.match(main, /\{ label: '退出', click: \(\) => app\.quit\(\) \}/)
+  assert.equal((main.match(/\{ label: '退出 DeepSeek Harness', click: \(\) => app\.quit\(\) \}/g) || []).length, 2, '应用菜单与托盘菜单退出项应同名')
   assert.doesNotMatch(main, /label: '切换全屏'/)
   assert.doesNotMatch(main, /label: '最小化'/)
   // 设置项发命令级 menu input，不再依赖 web:linux 默认绑定（DSH 里缺失，方德会落空）。
@@ -227,12 +227,12 @@ test('关于弹窗展示版本和平台，复制信息不包含鉴权配置，Wi
   }
 })
 
-test('退出登录保留账号、清除密码与企业登录态，重新登录后重载工作台', () => {
+test('退出账号保留账号、清除密码与企业登录态，重新登录后重载工作台', () => {
   const main = readFileSync(require.resolve('../templates/app/main.js'), 'utf8')
   const logout = main.slice(main.indexOf('async function logout()'), main.indexOf('// 渲染层登录页通过 IPC 提交'))
-  assert.ok(logout.length > 0, '应定义退出登录流程')
+  assert.ok(logout.length > 0, '应定义退出账号流程')
   assert.match(logout, /clearSavedPassword\(\)/)
-  // 注销只清密码与自动登录偏好，不得删除保存的账号。
+  // 退出账号只清密码与自动登录偏好，不得删除保存的账号。
   assert.doesNotMatch(logout, /clearCredentials\(\)/)
   const clearSaved = main.slice(main.indexOf('function clearSavedPassword()'), main.indexOf('async function tryAutoLogin()'))
   assert.ok(clearSaved.length > 0, '应定义仅清密码、保留账号的逻辑')

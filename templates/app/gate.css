@@ -26,18 +26,17 @@ body {
     --ink-2: #d8dade;
     --ink-3: #adb1bb;
     --line-strong: #48494e;
-    --brand: #f9fafb;
-    --brand-hover: #ebeef2;
-    --brand-press: #d8dade;
+    --brand: oklch(55% 0.090 255);
+    --brand-hover: oklch(49% 0.090 255);
+    --brand-press: oklch(44% 0.090 255);
     --brand-soft: #393d45;
-    --brand-ring: #42516b;
+    --brand-ring: oklch(70% 0.060 255);
     --danger: #ff9898;
     --danger-bg: #3b2326;
     --success: #80dca9;
     --success-bg: #1c352c;
   }
-  .btn-primary { color: #1b1b1c; }
-  .spinner { border-color: #1b1b1c55; border-top-color: #1b1b1c; }
+  .spinner { border-color: oklch(100% 0 0 / .45); border-top-color: #fff; }
   .alert.error { border-color: #794044; }
   .input-wrap.invalid input { box-shadow: 0 0 0 3px #663437; }
 }
