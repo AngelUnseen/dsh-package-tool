@@ -67,7 +67,9 @@ runuser -u "$name" -- env -i HOME="$home" USER="$name" LOGNAME="$name" LANG=C.UT
     const resources = path.resolve("resources")
     const archive = path.join(resources, "app.asar")
     const config = require(path.join(archive, "app-config.json"))
-    const data = path.join(process.env.XDG_CONFIG_HOME, "dsh-offline", config.profile)
+    const { migrateDataDir } = require(path.join(archive, "data-dir.cjs"))
+    // 与壳层一致：旧版 dsh-offline 数据先迁移到 DeepSeek Harness，再写入 npm 配置。
+    const data = migrateDataDir(process.env.XDG_CONFIG_HOME, config.profile).dir
     const runtime = require(path.join(archive, "runtime.cjs"))(resources, data, console.log)
     runtime.installPlugins().catch(error => {
       console.error("插件挂载失败，请检查插件源后重新配置安装包。", error.message)

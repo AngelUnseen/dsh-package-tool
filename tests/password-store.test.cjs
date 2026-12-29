@@ -6,7 +6,7 @@ const vm = require('node:vm')
 const crypto = require('node:crypto')
 
 const source = fs.readFileSync(path.join(__dirname, '..', 'templates', 'app', 'password-store.cjs'), 'utf8')
-const keyDir = '/home/u/.local/share/dsh-offline/keys'
+const keyDir = '/home/u/.local/share/DeepSeek Harness/keys'
 
 function mockFs(uid = 1000) {
   const entries = new Map()

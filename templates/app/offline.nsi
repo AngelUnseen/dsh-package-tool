@@ -20,6 +20,7 @@ Var desktopBox
 Var menuBox
 Var desktopChoice
 Var menuChoice
+Var isUpdate
 !macro identify
   ${StdUtils.HashText} $R8 "SHA2-256" "$INSTDIR"
   StrCpy $R9 $R8 8
@@ -37,12 +38,46 @@ Page custom ChooseFolder CheckDestination
 Function .onInit
   StrCpy $desktopChoice 1
   StrCpy $menuChoice 1
-  StrCmp $INSTDIR "" 0 +2
+  StrCpy $isUpdate 0
+  ; /D 已指定目录（静默覆盖更新等）时沿用该目录。
+  StrCmp $INSTDIR "" detectUpgrade
+  Return
+  detectUpgrade:
+  ; 安装记录写在 64 位注册表视图，读取前同步切换。
+  SetRegView 64
+  ; 枚举本应用在本用户下的安装记录；子键名为 ${APP_GUID}-<安装目录哈希>。
+  StrCpy $0 0
+  StrCpy $1 ""
+  StrCpy $2 0
+  StrCpy $3 "Software\Microsoft\Windows\CurrentVersion\Uninstall"
+  enumLoop:
+    EnumRegKey $4 HKCU "$3" $0
+    StrCmp $4 "" enumDone
+    IntOp $0 $0 + 1
+    StrCpy $5 $4 37
+    StrCmp $5 "${APP_GUID}-" 0 enumLoop
+    ReadRegStr $5 HKCU "$3\$4" "InstallLocation"
+    StrCmp $5 "" enumLoop
+    IfFileExists "$5\${EXE}" 0 enumLoop
+    IntOp $2 $2 + 1
+    StrCpy $1 $5
+    Goto enumLoop
+  enumDone:
+  StrCmp $2 1 detectFound
+  ; 未安装过，或存在多个安装目录无法判断要更新哪个：使用默认目录并显示目录选择页。
   StrCpy $INSTDIR "$LOCALAPPDATA\Programs\${PRODUCT_NAME}"
+  Return
+  detectFound:
+  ; 唯一已有安装：更新时直接使用原目录，不再显示目录选择页。
+  StrCpy $INSTDIR $1
+  StrCpy $isUpdate 1
 FunctionEnd
 
 ; 浏览时选择父目录，编辑框总是显示最终安装路径。静默安装 /D 保留精确路径。
 Function ChooseFolder
+  ${If} $isUpdate == 1
+    Abort
+  ${EndIf}
   !insertmacro MUI_HEADER_TEXT "安装选项" "选择 ${PRODUCT_NAME} 的安装位置和快捷方式。"
   nsDialogs::Create 1018
   Pop $0
@@ -55,7 +90,7 @@ Function ChooseFolder
   ${NSD_CreateBrowseButton} 79% 19u 18% 17u "浏览…"
   Pop $browse
   ${NSD_OnClick} $browse BrowseParent
-  ${NSD_CreateLabel} 3% 41u 94% 20u "请选择安装目录；更新已安装版本时直接选原目录即可。"
+  ${NSD_CreateLabel} 3% 41u 94% 20u "请选择安装目录。"
   Pop $0
   ${NSD_CreateGroupBox} 0 74u 100% 58u "快捷方式"
   Pop $0
@@ -211,7 +246,7 @@ Section "Install"
   !insertmacro identify
   ReadRegStr $0 HKCU "${KEY}" "DisplayVersion"
   StrCmp $0 "" fresh
-  DetailPrint "检测到已安装版本 $0，正在升级到 ${VERSION}（用户数据保留）。"
+  DetailPrint "检测到已安装版本 $0，正在升级到 ${VERSION}。"
   Goto versionDone
   fresh:
   DetailPrint "正在安装 ${PRODUCT_NAME} ${VERSION}"

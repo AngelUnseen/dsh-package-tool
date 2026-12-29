@@ -48,6 +48,7 @@ export interface PackProgress {
   stage: 0 | 1 | 2
   message: string
   reused: boolean
+  progressKey?: 'prefetch' | 'archive' | 'compress'
 }
 
 export const DEFAULT_CONFIG: PackConfig = {

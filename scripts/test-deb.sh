@@ -70,7 +70,7 @@ echo 'Fangde offline smoke only: no dshhub login test'
 pid=$!
 for i in {1..120}; do
   kill -0 "$pid"
-  if grep -qs '本地工作台预热完成' "$XDG_CONFIG_HOME"/dsh-offline/*/startup.log; then
+  if grep -qs '本地工作台预热完成' "$XDG_CONFIG_HOME/DeepSeek Harness"/*/startup.log; then
     timeout 15 "$exe" --quit-for-uninstall
     timeout 20 tail --pid="$pid" -f /dev/null
     wait "$pid"

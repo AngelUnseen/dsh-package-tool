@@ -69,11 +69,11 @@ export async function publish(id: string, produce: (file: string) => Promise<voi
   }
 }
 
-export async function timed<T>(log: (message: string) => void, name: string, work: () => Promise<T>) {
+export async function timed<T>(log: (message: string) => void, name: string, work: () => Promise<T>, heartbeat = true) {
   const start = performance.now()
   const elapsed = () => ((performance.now() - start) / 1000).toFixed(1) + ' 秒'
   log('开始 ' + name)
-  const timer = setInterval(() => log(name + ' 已用 ' + elapsed()), 30000)
+  const timer = heartbeat ? setInterval(() => log(name + ' 已用 ' + elapsed()), 30000) : undefined
   try {
     const result = await work()
     log('完成 ' + name + '，耗时 ' + elapsed())

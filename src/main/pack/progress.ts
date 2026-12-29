@@ -4,12 +4,25 @@ import type { PackProgress } from '../../shared/types'
 export function packProgress(emit: (progress: PackProgress) => void) {
   const seen = new Set<string>()
   let current = 0
-  function send(stage: PackProgress['stage'], message: string, reused = false) {
+  function send(stage: PackProgress['stage'], message: string, reused = false, progressKey?: PackProgress['progressKey']) {
     if (stage < current) return
     current = stage
-    emit({ stage, message, reused })
+    emit({ stage, message, reused, progressKey })
   }
   return (event: string) => {
+    const prefetch = /^prefetch:(\d+):(\d+)$/.exec(event)
+    if (prefetch && !seen.has('archive')) {
+      const done = Number(prefetch[1])
+      const total = Number(prefetch[2])
+      if (total > 0 && done <= total) send(1, `正在预读小文件 ${done}/${total}（${Math.floor(done * 100 / total)}%）`, false, 'prefetch')
+      return
+    }
+    const size = /^(archive|compress):(\d+)$/.exec(event)
+    if (size && !seen.has('save')) {
+      if (size[1] === 'archive') send(1, `正在写入应用归档，已写入 ${size[2]} MB`, false, 'archive')
+      else send(2, `正在压缩应用，已生成 ${size[2]} MB`, false, 'compress')
+      return
+    }
     if (seen.has(event)) return
     seen.add(event)
     switch (event) {
@@ -28,8 +41,11 @@ export function packProgress(emit: (progress: PackProgress) => void) {
       case 'electron':
         send(1, '正在组装应用…')
         break
+      case 'archive':
+        send(1, '正在校验并写入应用归档…', false, 'archive')
+        break
       case 'compress':
-        send(2, '正在生成安装包，请稍候…')
+        send(2, '正在生成安装包，请稍候…', false, 'compress')
         break
       case 'reuse':
         send(2, '已找到相同配置的安装包，正在保存…', true)

@@ -1,9 +1,11 @@
 import { electronVersion, prepareBuildTools } from './build-tools'
+import { withAsarPrefetch } from './asar-prefetch'
+import { withWindowsBuildLock } from './build-lock'
 import { build } from 'electron-builder'
 import { randomUUID } from 'node:crypto'
-import { createReadStream, createWriteStream } from 'node:fs'
+import { createReadStream, createWriteStream, readdirSync, statSync } from 'node:fs'
 import { pipeline } from 'node:stream/promises'
-import { copyFile, mkdir, rename, rm, readFile, writeFile, readdir } from 'node:fs/promises'
+import { chmod, copyFile, mkdir, rename, rm, readFile, writeFile, readdir } from 'node:fs/promises'
 import { join, relative } from 'node:path'
 import { installerName, type PackConfig } from '../../shared/types'
 import { digest, key, lookup, publish, timed } from './cache'
@@ -16,13 +18,19 @@ export async function buildInstaller(
   log: LogFn = () => {},
   phase: LogFn = () => {}
 ): Promise<string[]> {
+  const run = () => buildPackage(stagingDir, config, log, phase)
+  return config.packageType === 'windows-exe' ? withWindowsBuildLock(run) : run()
+}
+
+async function buildPackage(stagingDir: string, config: PackConfig, log: LogFn, phase: LogFn) {
   const isWindows = config.packageType === 'windows-exe'
   const icon = join(stagingDir, 'icon.ico')
   await mkdir(config.outputDir, { recursive: true })
 
-  // electron-builder 自身下载 Electron 二进制时也要走国内镜像
-  process.env.ELECTRON_MIRROR = 'https://npmmirror.com/mirrors/electron/'
-  process.env.ELECTRON_BUILDER_BINARIES_MIRROR ??= 'https://npmmirror.com/mirrors/electron-builder-binaries/'
+  // Windows 直接访问 CDN，避免 app-builder 在镜像入口重定向时反复断连。
+  const mirror = isWindows ? 'https://cdn.npmmirror.com/binaries/' : 'https://npmmirror.com/mirrors/'
+  process.env.ELECTRON_MIRROR ||= mirror + 'electron/'
+  process.env.ELECTRON_BUILDER_BINARIES_MIRROR ||= mirror + 'electron-builder-binaries/'
 
   log?.(isWindows ? '正在生成 Windows 安装包…' : '正在生成方德桌面安装包…')
   const workOutput = join(stagingDir, `dsh-builder-out-${randomUUID()}`)
@@ -30,7 +38,8 @@ export async function buildInstaller(
   const signing = Boolean(process.env.WIN_CSC_LINK || process.env.CSC_LINK)
   const previousLevel = process.env.ELECTRON_BUILDER_COMPRESSION_LEVEL
   const fast = config.compressionMode === 'fast'
-  if (isWindows && fast) process.env.ELECTRON_BUILDER_COMPRESSION_LEVEL = '1'
+  // builder 24 对 7z 的 normal 也使用 -mx=9。显式选择标准级别，降低压缩内存占用。
+  if (isWindows) process.env.ELECTRON_BUILDER_COMPRESSION_LEVEL = fast ? '1' : previousLevel || '5'
   let tools: Promise<void> | undefined
   const startTools = (electron: boolean) => {
     tools ??= prepareBuildTools(isWindows, electron, log).catch(error => {
@@ -77,7 +86,7 @@ export async function buildInstaller(
       log(label + ' 耗时 ' + ((performance.now() - start) / 1000).toFixed(1) + ' 秒')
       start = performance.now()
     }
-    const results = await timed(log, 'electron-builder', () => build({
+    const run = () => build({
       prepackaged,
       projectDir: stagingDir,
       x64: true,
@@ -90,7 +99,8 @@ export async function buildInstaller(
         defaultArch: 'x64',
         directories: { output: workOutput },
         files: [
-          'main.js', 'runtime.cjs', 'updater.cjs', 'update-launcher.ps1', 'about.html', 'about-preload.js', 'workspace-picker.cjs', 'password-store.cjs', 'shortcuts-store.cjs', 'shortcuts-protocol.cjs', 'index.html', 'login.html', 'gate.css', 'login-preload.js', 'workspace-preload.js', 'icon.png', 'app-config.json',
+          ...(isWindows ? [] : ['update-launcher.sh']),
+          'main.js', 'runtime.cjs', 'data-dir.cjs', 'session-reporter.cjs', 'updater.cjs', 'update-launcher.ps1', 'about.html', 'about-preload.js', 'workspace-picker.cjs', 'password-store.cjs', 'shortcuts-store.cjs', 'shortcuts-protocol.cjs', 'index.html', 'login.html', 'gate.css', 'login-preload.js', 'workspace-preload.js', 'icon.png', 'app-config.json',
           {
             from: 'resources/node_modules',
             to: 'dsh/node_modules',
@@ -114,7 +124,12 @@ export async function buildInstaller(
           appDir = appOutDir
           const root = join(appOutDir, 'resources')
           // Linux 窗口和托盘仍从 resources 读取 PNG。
-          if (!isWindows) await copyFile(join(stagingDir, 'icon.png'), join(root, 'icon.png'))
+          if (!isWindows) {
+            await copyFile(join(stagingDir, 'icon.png'), join(root, 'icon.png'))
+            const helper = join(root, 'deb-update.sh')
+            await copyFile(join(stagingDir, 'deb-update.sh'), helper)
+            await chmod(helper, 0o755)
+          }
           const runtime = join(root, 'runtime')
           await mkdir(join(runtime, 'cli'), { recursive: true })
           await mkdir(join(runtime, 'bin'), { recursive: true })
@@ -162,7 +177,11 @@ export async function buildInstaller(
           createDesktopShortcut: true
         }
       }
-    }))
+    })
+    const results = await timed(log, 'electron-builder', () => isWindows
+      ? monitorWindowsOutput(workOutput, log, phase, () =>
+        archive ? run() : withAsarPrefetch(stagingDir, log, phase, run))
+      : run(), !isWindows)
     report('压缩及生成安装包')
     phase('save')
     const result = results.find((file) => file.endsWith(isWindows ? '.exe' : '.deb'))
@@ -188,6 +207,32 @@ export async function buildInstaller(
     await timed(log, '释放构建目录', () => rm(workOutput, { recursive: true, force: true, maxRetries: 3 })).catch((error) => {
       console.error(error)
     })
+  }
+}
+
+// 仅报告真实写入量。输出压缩比未知，不用经过时间推算进度。
+async function monitorWindowsOutput<T>(dir: string, log: LogFn, phase: LogFn, run: () => Promise<T>) {
+  let compressed = ''
+  let last = ''
+  const timer = setInterval(() => {
+    try {
+      compressed ||= readdirSync(dir).find(name => name.endsWith('.nsis.7z')) || ''
+      const file = compressed ? join(dir, compressed) : join(dir, 'win-unpacked', 'resources', 'app.asar')
+      const mb = Math.floor(statSync(file).size / 1048576)
+      const event = (compressed ? 'compress:' : 'archive:') + mb
+      if (mb && event !== last) {
+        last = event
+        log((compressed ? '已生成压缩文件 ' : '已写入应用归档 ') + mb + ' MB')
+        phase(event)
+      }
+    } catch {
+      // 构建初期目录尚未创建，安装器完成时临时文件已移除。
+    }
+  }, 10000)
+  try {
+    return await run()
+  } finally {
+    clearInterval(timer)
   }
 }
 
@@ -251,7 +296,8 @@ export async function adaptWorkspacePicker(dir: string, log: LogFn) {
 // 归档规则、Electron 版本或运行时加工逻辑改变时同步更新版本。
 export async function snapshotId(dir: string, dependencies: string, windows = true) {
   const inputs = [
-    'package.json', 'main.js', 'runtime.cjs', 'updater.cjs', 'update-launcher.ps1', 'about.html', 'about-preload.js', 'workspace-picker.cjs', 'password-store.cjs', 'shortcuts-store.cjs', 'shortcuts-protocol.cjs', 'index.html', 'login.html', 'gate.css', 'login-preload.js',
+    ...(windows ? [] : ['update-launcher.sh', 'deb-update.sh']),
+    'package.json', 'main.js', 'runtime.cjs', 'data-dir.cjs', 'session-reporter.cjs', 'updater.cjs', 'update-launcher.ps1', 'about.html', 'about-preload.js', 'workspace-picker.cjs', 'password-store.cjs', 'shortcuts-store.cjs', 'shortcuts-protocol.cjs', 'index.html', 'login.html', 'gate.css', 'login-preload.js',
     'workspace-preload.js', 'icon.png', 'icon.ico', 'tray.ico', 'app-config.json', 'plugin-launcher.js',
     'resources/primary-runtime/runtime.json',
     ...(await readdir(join(dir, '_download'))).sort().map(file => '_download/' + file)

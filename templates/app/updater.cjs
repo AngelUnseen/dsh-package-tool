@@ -16,7 +16,7 @@ const MAX_REDIRECTS = 8
 const IDLE_TIMEOUT = 30 * 1000
 const SHA256_RE = /^[0-9a-fA-F]{64}$/
 
-function openGet(urlString, redirects = MAX_REDIRECTS) {
+function openGet(urlString, redirects = MAX_REDIRECTS, checkOrigin) {
   return new Promise((resolve, reject) => {
     let parsed
     try {
@@ -47,7 +47,11 @@ function openGet(urlString, redirects = MAX_REDIRECTS) {
           reject(error)
           return
         }
-        openGet(next, redirects - 1).then(resolve, reject)
+        if (checkOrigin && new URL(next).origin !== checkOrigin) {
+          reject(new Error('方德更新检查不允许跨源跳转'))
+          return
+        }
+        openGet(next, redirects - 1, checkOrigin).then(resolve, reject)
         return
       }
       if (status !== 200) {
@@ -67,7 +71,7 @@ async function checkUpdate({ baseUrl, platform, currentVersion }) {
   const url = new URL(CHECK_PATH, String(baseUrl).replace(/\/+$/, '') + '/')
   url.searchParams.set('platformId', platformId)
   url.searchParams.set('currentVersion', String(currentVersion || ''))
-  const response = await openGet(url.href)
+  const response = await openGet(url.href, MAX_REDIRECTS, platformId === 'fangde' ? url.origin : undefined)
   const chunks = []
   for await (const chunk of response) chunks.push(chunk)
   let envelope
@@ -95,6 +99,7 @@ async function checkUpdate({ baseUrl, platform, currentVersion }) {
     throw new Error('更新包文件名无效')
   }
   if (!Number.isSafeInteger(sizeBytes) || sizeBytes <= 0) throw new Error('更新包大小无效')
+  if (platformId === 'fangde' && !/\.deb$/i.test(fileName.trim())) throw new Error('方德更新需要 DEB 安装包')
   return {
     version: version.trim(),
     downloadUrl: downloadUrl.trim(),
@@ -212,7 +217,43 @@ function launchUpdate({ scriptPath, powershell, timeout = 15000, canQuit = () =>
   })
 }
 
+// 仅在管理员完成复核后交接。父进程提前退出会关闭 stdin，启动器随之中止。
+function launchDebUpdate({ installerPath, info, canQuit, script = fs.readFileSync(path.join(__dirname, 'update-launcher.sh'), 'utf8') }) {
+  return new Promise((resolve, reject) => {
+    const child = spawn('/bin/bash', ['-c', script, 'dsh-update', installerPath,
+      String(info.sizeBytes), info.sha256, info.version, String(process.pid)], {
+      detached: true, cwd: '/', stdio: ['pipe', 'pipe', 'ignore']
+    })
+    const timer = setTimeout(() => finish(new Error('授权或更新包复核超时')), 300000)
+    let finished = false
+    function finish(error) {
+      if (finished) return
+      finished = true
+      clearTimeout(timer)
+      child.stdin.destroy()
+      child.stdout.destroy()
+      child.unref()
+      if (error) reject(error)
+      else resolve()
+    }
+    child.once('error', finish)
+    child.stdin.once('error', finish)
+    child.stdout.once('error', finish)
+    child.once('close', () => finish(new Error('更新程序提前退出')))
+    let line = ''
+    child.stdout.setEncoding('utf8').on('data', chunk => {
+      line += chunk
+      if (!line.includes('\n') || finished) return
+      if (line.trim() === 'CANCEL') return finish(Object.assign(new Error('已取消授权'), { cancelled: true }))
+      if (line.trim() !== 'READY') return finish(new Error(line.trim().replace(/^ERROR /, '')))
+      if (!canQuit()) return finish(new Error('应用正在退出'))
+      child.stdin.end('GO\n', finish)
+    })
+  })
+}
+
 module.exports = {
+  launchDebUpdate,
   CHECK_PATH,
   PLATFORM_IDS,
   checkUpdate,

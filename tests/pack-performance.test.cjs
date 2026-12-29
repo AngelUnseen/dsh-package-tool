@@ -80,6 +80,10 @@ test('模板应用的本地 require 模块都进入打包白名单与缓存键',
     if (!nodeFs.existsSync(source)) continue
     const code = nodeFs.readFileSync(source, 'utf8')
     for (const match of code.matchAll(/require\(['"]\.\/([^'"]+)['"]\)/g)) queue.push(match[1])
+    // 由 spawn/子进程入口直接按 __dirname 拼出的模板文件（不经过 require）；无扩展名的是目录（如 dsh/），跳过。
+    for (const match of code.matchAll(/(?:path\.join|resolve)\(__dirname,\s*['"]([^'"]+)['"]\)/g)) {
+      if (/\.\w+$/.test(match[1])) queue.push(match[1])
+    }
   }
   assert.ok(seen.size >= 5, '应解析出 main.js 的本地依赖链')
   for (const name of seen) {
@@ -172,10 +176,13 @@ test('预构建命中后重新生成卸载清单，走正式 NSIS 并保存产�
     hash: 'deps', restore() { assert.fail('预构建命中后无需解压 npm 依赖') }
   }))
   const builder = require('electron-builder')
+  const previousLevel = process.env.ELECTRON_BUILDER_COMPRESSION_LEVEL
+  let expectedLevel = previousLevel || '5'
   const descriptor = Object.getOwnPropertyDescriptor(builder, 'build')
   t.after(() => Object.defineProperty(builder, 'build', descriptor))
   Object.defineProperty(builder, 'build', { configurable: true, value: async options => {
     assert.equal(options.config.compression, 'normal')
+    assert.equal(process.env.ELECTRON_BUILDER_COMPRESSION_LEVEL, expectedLevel)
     assert.equal(options.config.nsis.differentialPackage, false)
     assert.equal(await fs.readFile(join(options.prepackaged, 'sample.txt'), 'utf8'), 'original')
     assert.match(await fs.readFile(join(dir, 'installed-files.txt'), 'utf16le'), /Fsample.txt/)
@@ -195,6 +202,10 @@ test('预构建命中后重新生成卸载清单，走正式 NSIS 并保存产�
   await buildInstaller(dir, config)
   assert.equal(tools.mock.callCount(), 2)
   assert.equal(await fs.readFile(output, 'utf8'), 'installer')
+  expectedLevel = '1'
+  await buildInstaller(dir, { ...config, compressionMode: 'fast' })
+  assert.equal(tools.mock.callCount(), 3)
+  assert.equal(process.env.ELECTRON_BUILDER_COMPRESSION_LEVEL, previousLevel)
 })
 
 const docker = require('../src/main/pack/docker')

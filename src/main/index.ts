@@ -13,6 +13,7 @@ import { timed } from './pack/cache'
 import { assembleApp } from './pack/assemble'
 import { buildInDocker, DockerError, useDocker } from './pack/docker'
 import { runBuilder } from './pack/run-builder'
+import { busyMessage } from './pack/build-lock'
 import { appendFileSync } from 'node:fs'
 
 const CONFIG_FILE = () => join(app.getPath('userData'), 'pack-config.json')
@@ -114,6 +115,7 @@ function failureMessage(error: unknown, step: string): string {
   const detail = error instanceof Error ? error.message : String(error)
   diagnostic(step + '：' + (error instanceof Error ? error.stack ?? detail : detail))
   if (error instanceof DockerError) return error.message
+  if (detail.includes(busyMessage)) return busyMessage
   if (/ENOSPC|no space left/i.test(detail)) return '磁盘空间不足，请清理空间后重试。'
   if (/EACCES|EPERM|EBUSY|access is denied/i.test(detail)) return '无法写入文件，请关闭占用文件的程序，并检查目录权限。'
   if (/fetch failed|ETIMEDOUT|ECONN|ENOTFOUND|EAI_AGAIN/i.test(detail)) return '无法连接下载服务，请检查网络后重试。'
@@ -142,7 +144,7 @@ async function runPack(config: PackConfig) {
         setPhase('assemble')
         await timed(diagnostic, '组装应用模板', () => assembleApp(stagingDir, config, diagnostic, app.getAppPath()))
         setPhase('dependencies')
-        return timed(diagnostic, '安装包构建进程', () => runBuilder(stagingDir, config, diagnostic, diagnostic, setPhase))
+        return runBuilder(stagingDir, config, diagnostic, diagnostic, setPhase)
       })
     }
   } catch (error) {

@@ -59,7 +59,7 @@ export async function assembleApp(stagingDir: string, config: PackConfig, log: L
     .map(item => item.trim())
     .filter(item => item && !item.startsWith('--'))
   if (config.packageType === 'fangde-deb') {
-    for (const name of ['deb-preinstall.sh', 'deb-postinstall.sh', 'deb-postremove.sh']) {
+    for (const name of ['deb-preinstall.sh', 'deb-postinstall.sh', 'deb-postremove.sh', 'update-launcher.sh', 'deb-update.sh']) {
       const script = join(stagingDir, name)
       const template = (await readFile(script, 'utf8')).replaceAll('\r\n', '\n')
       await writeFile(script, template.replace('__HAS_PLUGINS__', plugins.length ? 'yes' : 'no'))

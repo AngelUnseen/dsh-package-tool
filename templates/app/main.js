@@ -6,13 +6,18 @@ const fs = require('node:fs')
 
 const packagedResources = process.resourcesPath
 const config = require('./app-config.json')
-const dataDir = path.join(app.getPath('appData'), 'dsh-offline', config.profile)
+const { migrateDataDir } = require('./data-dir.cjs')
+// 旧版数据目录为 dsh-offline，升级后整体迁到 DeepSeek Harness；迁移失败时暂用旧目录，下次启动重试。
+const dataMigration = migrateDataDir(app.getPath('appData'), config.profile)
+const dataDir = dataMigration.dir
 fs.mkdirSync(dataDir, { recursive: true })
 app.setPath('userData', dataDir)
 if (process.platform === 'win32') app.setAppUserModelId('com.internal.dsh.offline')
 const { dshHome, dshLauncher, childEnv, prepareProfile, installPlugins } =
   require('./runtime.cjs')(packagedResources, dataDir, log)
 const updater = require('./updater.cjs')
+const debUpdate = process.platform === 'linux' && process.arch === 'x64'
+const supportsUpdates = process.platform === 'win32' || debUpdate
 const host = config.webHost || '127.0.0.1'
 const port = Number(config.webPort || 3080)
 const webUrl = `http://${host}:${port}`
@@ -82,9 +87,12 @@ const loginFile = path.join(__dirname, 'login.html')
 const loginUrl = require('node:url').pathToFileURL(loginFile).href
 // 凭据文件放在本应用私有 userData 下，不与共享 DSH_HOME 混放。
 const credentialsFile = path.join(dataDir, 'credentials.json')
+// Linux 本地密钥目录同样从旧版 dsh-offline 迁移。
+const keyMigration = migrateDataDir(
+  process.env.XDG_DATA_HOME || path.join(app.getPath('home'), '.local', 'share'), 'keys')
 const passwordStore = require('./password-store.cjs')({
   safeStorage, platform: process.platform,
-  keyDir: path.join(process.env.XDG_DATA_HOME || path.join(app.getPath('home'), '.local', 'share'), 'dsh-offline', 'keys'),
+  keyDir: keyMigration.dir,
   scope: [config.profile, authConfig.baseUrl]
 })
 let webChild = null
@@ -99,6 +107,10 @@ function log(text) {
     fs.appendFileSync(path.join(dataDir, 'startup.log'), new Date().toISOString() + ' ' + String(text).replace(/([?&]token=)[^\s&]+/gi, '$1[hidden]').trim() + '\n')
   } catch { /* 日志写入失败不影响启动 */ }
 }
+
+if (dataMigration.migrated) log('已迁移旧版数据目录：' + dataMigration.from + ' → ' + dataDir)
+else if (dataMigration.error) log('旧版数据目录迁移失败，暂用旧目录：' + dataMigration.error.message)
+if (keyMigration.error) log('旧版本地密钥目录迁移失败，暂用旧目录：' + keyMigration.error.message)
 
 async function showStatus(message, error = false) {
   if (!gate || stopping) return
@@ -743,7 +755,7 @@ function aboutDetails() {
     dsh: config.dshVersion || '未知',
     platform: platform + ' ' + process.arch,
     profile: config.profile,
-    updates: process.platform === 'win32' ? '1' : '0'
+    updates: supportsUpdates ? '1' : '0'
   }
 }
 
@@ -757,7 +769,7 @@ function setupAboutIpc() {
     if (trusted(event)) closeAbout()
   })
   ipcMain.on('about:update', event => {
-    if (!trusted(event) || process.platform !== 'win32') return
+    if (!trusted(event) || !supportsUpdates) return
     closeAbout()
     checkForUpdates().catch(error => log('检查更新异常：' + error.message))
   })
@@ -780,7 +792,7 @@ function setupAboutIpc() {
 
 let updateWindow
 async function checkForUpdates() {
-  if (stopping || process.platform !== 'win32') return
+  if (stopping || !supportsUpdates) return
   if (updateWindow) {
     updateWindow.show()
     updateWindow.focus()
@@ -813,8 +825,11 @@ async function checkForUpdates() {
     try {
       info = await updater.checkUpdate({ baseUrl: authConfig.baseUrl, platform: process.platform, currentVersion: current })
       if (!info) return render('已是最新版本', '当前版本 ' + current)
+      const notice = debUpdate ? '需系统授权，安装后自动重启，请先保存工作。' +
+        (authConfig.baseUrl.startsWith('http:') ? '\n仅在可信内网中授权 HTTP 更新。' : '') :
+        '安装时应用将退出并自动重启，请先保存工作。'
       render('发现新版本 ' + info.version,
-        '当前版本 ' + current + '  ·  更新包 ' + (info.sizeBytes / 1048576).toFixed(1) + ' MB\n安装时应用将退出并自动重启，请先保存工作。',
+        '当前版本 ' + current + '  ·  更新包 ' + (info.sizeBytes / 1048576).toFixed(1) + ' MB\n' + notice,
         { action: '立即更新' })
     } catch (error) {
       log('检查更新失败：' + error.message)
@@ -823,9 +838,13 @@ async function checkForUpdates() {
   }
   async function install() {
     busy = true
-    const destPath = path.join(app.getPath('temp'), 'dsh-update', info.fileName)
+    let destPath
+    let verified = false
     let stage = '下载更新包'
     try {
+      destPath = debUpdate
+        ? path.join(await fs.promises.mkdtemp(path.join(app.getPath('temp'), 'dsh-update-')), 'update.deb')
+        : path.join(app.getPath('temp'), 'dsh-update', info.fileName)
       let last = -1
       function onProgress(bytes, total) {
         const percent = Math.min(100, Math.floor(bytes * 100 / total))
@@ -843,7 +862,16 @@ async function checkForUpdates() {
           render('正在校验更新包', '正在确认文件大小和完整性…', { progress: -1, locked: true })
         }
       })
+      verified = true
       if (!active()) return
+      if (debUpdate) {
+        stage = '准备安装'
+        render('正在准备安装', '请在系统窗口中授权，更新包复核通过后应用将退出。', { progress: -1, locked: true })
+        await updater.launchDebUpdate({ installerPath: destPath, info, canQuit: active })
+        win.destroy()
+        app.quit()
+        return
+      }
       stage = '启动安装程序'
       render('正在准备安装', '校验通过，安装窗口就绪后应用将自动退出。', { progress: -1, locked: true })
       const scriptPath = await updater.writeUpdateLauncher({
@@ -858,6 +886,14 @@ async function checkForUpdates() {
     } catch (error) {
       busy = false
       log(stage + '失败：' + error.message)
+      if (debUpdate && destPath) {
+        if (error.cancelled || !verified) {
+          await fs.promises.rm(path.dirname(destPath), { recursive: true, force: true }).catch(() => {})
+          if (error.cancelled) return render('已取消更新', '当前版本未受影响。', { action: '重试' })
+        } else {
+          return render(stage + '失败', error.message + '\n安装包已保留：' + destPath, { action: '重试' })
+        }
+      }
       render(stage + '失败', error.message + '\n当前版本未受影响。', { action: '重试' })
     }
   }
@@ -971,7 +1007,7 @@ function attachWorkspaceCaption(win) {
     // 检查更新走内网 DSHHub 接口，目前仅支持 Windows。
     const items = name === 'app' ? [
       { label: '关于 DeepSeek Harness', click: () => showAboutDialog(win) },
-      ...(process.platform === 'win32'
+      ...(supportsUpdates
         ? [{ label: '检查更新…', click: () => checkForUpdates().catch(error => log('检查更新异常：' + error.message)) }]
         : []),
       { type: 'separator' },

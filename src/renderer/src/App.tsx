@@ -15,6 +15,7 @@ type LogLevel = 'info' | 'ok' | 'err'
 type StatusKind = 'idle' | 'building' | 'done' | 'failed'
 
 interface LogItem {
+  progressKey?: PackProgress['progressKey']
   id: number
   time: string
   level: LogLevel
@@ -334,9 +335,15 @@ export default function App() {
     }))
   }, [])
 
-  const appendLog = useCallback((level: LogLevel, msg: string) => {
-    const item: LogItem = { id: ++logIdRef.current, time: nowTime(), level, msg }
-    setLogs((prev) => [...prev, item])
+  const appendLog = useCallback((level: LogLevel, msg: string, progressKey?: PackProgress['progressKey']) => {
+    const item: LogItem = { id: ++logIdRef.current, time: nowTime(), level, msg, progressKey }
+    setLogs((prev) => {
+      const last = prev[prev.length - 1]
+      if (progressKey && last?.progressKey === progressKey) {
+        return [...prev.slice(0, -1), { ...item, id: last.id }]
+      }
+      return [...prev, item]
+    })
   }, [])
 
   const showToast = useCallback((text: string, success = false) => {
@@ -350,7 +357,7 @@ export default function App() {
     setStarts(prev => event.stage < prev.length ? prev : [...prev, now])
     setClock(now)
     if (event.reused) setReused(true)
-    appendLog('info', event.message)
+    appendLog('info', event.message, event.progressKey)
   }, [appendLog])
 
   useEffect(() => {

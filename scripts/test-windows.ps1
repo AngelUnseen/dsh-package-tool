@@ -3,7 +3,7 @@ $packages = @(Get-ChildItem out/installers/*-win-x64.exe -File)
 if ($packages.Count -ne 1) { throw 'Expected exactly one Windows installer' }
 $root = Join-Path $env:RUNNER_TEMP "dsh-ci-$([guid]::NewGuid())"
 $exe = Join-Path $root 'DeepSeek Harness.exe'
-$log = Join-Path $env:APPDATA 'dsh-offline\dshci\startup.log'
+$log = Join-Path $env:APPDATA 'DeepSeek Harness\dshci\startup.log'
 if (Test-Path $log) { throw 'A fresh CI profile is required' }
 $env:DSH_HOME = "$root-home"
 Get-FileHash $packages[0].FullName

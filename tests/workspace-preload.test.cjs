@@ -154,10 +154,11 @@ test('主进程菜单模板：应用含设置项，编辑发真实按键，设�
   assert.match(main, /\{ label: '设置…', click: openSettings \}/, '设置项应走 Web 端 settings.open 命令')
   assert.match(main, /开发者工具/, 'toggleDevTools 应保留')
   const template = main.split("const items = name === 'app' ? ")[1].split('] : [')[0] + ']'
-  for (const platform of ['win32', 'linux']) {
-    const items = vm.runInNewContext(template, { process: { platform }, openSettings() {} })
+  const flags = main.slice(main.indexOf('const debUpdate ='), main.indexOf('const host ='))
+  for (const [platform, arch] of [['win32', 'x64'], ['linux', 'x64'], ['linux', 'arm64']]) {
+    const items = vm.runInNewContext(flags + ';' + template, { process: { platform, arch }, openSettings() {} })
     assert.deepEqual(Array.from(items, item => item.label || item.type), [
-      '关于 DeepSeek Harness', ...(platform === 'win32' ? ['检查更新…'] : []),
+      '关于 DeepSeek Harness', ...(arch === 'x64' ? ['检查更新…'] : []),
       'separator', '设置…', '开发者工具',
       'separator', '注销', '退出'
     ])
@@ -187,7 +188,7 @@ test('主进程菜单模板：应用含设置项，编辑发真实按键，设�
   assert.doesNotMatch(main, /\{ label: '撤销', role: 'undo' \}/)
 })
 
-test('关于弹窗展示版本和平台，复制信息不包含鉴权配置，方德不触发更新', () => {
+test('关于弹窗展示版本和平台，复制信息不包含鉴权配置，Windows 和方德都能检查更新', () => {
   const main = readFileSync(require.resolve('../templates/app/main.js'), 'utf8')
   const about = readFileSync(require.resolve('../templates/app/about.html'), 'utf8')
   assert.match(main, /new WebContentsView\(/)
@@ -195,7 +196,8 @@ test('关于弹窗展示版本和平台，复制信息不包含鉴权配置，�
   assert.match(about, /<img id="logo" src="icon.png"/)
   assert.match(about, /复制版本信息/)
   assert.match(about, /ok.hidden = params.get\('updates'\) !== '1'/)
-  const source = main.slice(main.indexOf('function aboutDetails()'), main.indexOf('let updateWindow'))
+  const source = main.slice(main.indexOf('const debUpdate ='), main.indexOf('const host =')) +
+    main.slice(main.indexOf('function aboutDetails()'), main.indexOf('let updateWindow'))
   for (const platform of ['win32', 'linux']) {
     const handlers = {}
     const register = (name, callback) => { handlers[name] = callback }
@@ -213,7 +215,7 @@ test('关于弹窗展示版本和平台，复制信息不包含鉴权配置，�
       closeAbout: () => calls.push('close'),
       checkForUpdates: async () => calls.push('update')
     })
-    assert.equal(details.updates, platform === 'win32' ? '1' : '0')
+    assert.equal(details.updates, '1')
     assert.doesNotMatch(JSON.stringify(details), /private|secret/)
     assert.equal(handlers['about:copy']({ ...event, sender: {} }), false)
     assert.equal(copied, undefined)
@@ -221,7 +223,7 @@ test('关于弹窗展示版本和平台，复制信息不包含鉴权配置，�
     assert.equal(copied, ['DeepSeek Harness 1.2.3', 'DSH: 0.2.2', 'Node.js: 24', 'Python: 3.12',
       'Electron: 44', 'Platform: ' + (platform === 'win32' ? 'Windows' : 'Linux') + ' x64', 'Profile: pmx'].join('\n'))
     handlers['about:update'](event)
-    assert.deepEqual(calls, platform === 'win32' ? ['close', 'update'] : [])
+    assert.deepEqual(calls, ['close', 'update'])
   }
 })
 
