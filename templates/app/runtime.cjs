@@ -161,16 +161,16 @@ function createRuntime(packagedResources, dataDir, log) {
     const batches = pluginBatches(config.pluginTargets, registry)
     const count = batches.reduce((sum, batch) => sum + batch.packages.length, 0)
     if (!count) {
-      log('未配置挂载插件。')
+      log('未配置要安装的插件。')
       return
     }
     await prepareProfile()
     for (const batch of batches) await installBatch(batch)
-    log('插件挂载完成（' + count + ' 个）。')
+    log('插件安装完成（' + count + ' 个）。')
   }
 
   async function installBatch({ packages, registryFlags }) {
-    for (const name of packages) log('正在挂载插件：' + name)
+    for (const name of packages) log('正在安装插件：' + name)
     const args = ['plugin', '--profile', config.profile, 'add', ...packages, ...registryFlags]
     await new Promise((resolve, reject) => {
       const child = spawn(process.execPath, [dshLauncher, ...args], {

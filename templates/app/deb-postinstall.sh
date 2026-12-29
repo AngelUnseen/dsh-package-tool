@@ -23,9 +23,10 @@ entry=$(getent passwd "$user" || true)
 IFS=: read -r name _ uid _ _ home _ <<< "$entry"
 if [[ -z $name || $uid == 0 || ! -d $home ]]; then
   echo '无法确定桌面用户，已跳过桌面快捷方式。' >&2
-  [[ $has_plugins == yes ]] || exit 0
-  echo '无法确认插件所属用户。请运行 sudo env DSH_INSTALL_USER="$(id -un)" dpkg --configure deepseek-harness 重试。' >&2
-  exit 1
+  if [[ $has_plugins == yes ]]; then
+    echo '警告：无法确认插件所属用户，已跳过插件安装。应用本体已安装，以目标用户登录后运行 sudo env DSH_INSTALL_USER="$(id -un)" dpkg --configure deepseek-harness 可重新安装。' >&2
+  fi
+  exit 0
 fi
 launcher='/usr/share/applications/DeepSeek Harness.desktop'
 state=/var/lib/deepseek-harness/shortcuts
@@ -54,12 +55,12 @@ else
   echo '未能创建桌面快捷方式，可从应用菜单启动 DeepSeek Harness。' >&2
 fi
 if [[ $has_plugins == no ]]; then
-  echo '未配置挂载插件。'
+  echo '未配置要安装的插件。'
   exit 0
 fi
 echo "正在为 $name 安装 DeepSeek Harness 插件…"
 cd "$dir"
-runuser -u "$name" -- env -i HOME="$home" USER="$name" LOGNAME="$name" LANG=C.UTF-8 \
+if runuser -u "$name" -- env -i HOME="$home" USER="$name" LOGNAME="$name" LANG=C.UTF-8 \
   PATH=/usr/local/bin:/usr/bin:/bin ELECTRON_RUN_AS_NODE=1 \
   DSH_HOME="${DSH_HOME:-$home/.dsh}" XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$home/.config}" \
   "$exe" -e '
@@ -72,7 +73,13 @@ runuser -u "$name" -- env -i HOME="$home" USER="$name" LOGNAME="$name" LANG=C.UT
     const data = migrateDataDir(process.env.XDG_CONFIG_HOME, config.profile).dir
     const runtime = require(path.join(archive, "runtime.cjs"))(resources, data, console.log)
     runtime.installPlugins().catch(error => {
-      console.error("插件挂载失败，请检查插件源后重新配置安装包。", error.message)
+      console.error("插件安装失败，请检查插件源后重新配置安装包。", error.message)
       process.exitCode = 1
     })
-  '
+  '; then
+  echo '插件安装完成。'
+else
+  # 插件安装失败只告警，不让 postinst 以非零退出，避免 dpkg 留下半配置状态。
+  echo "警告：插件安装失败，应用本体已安装。请检查插件源后重新以该用户运行安装包，或执行 sudo env DSH_INSTALL_USER=\"$name\" dpkg --configure deepseek-harness 重试。" >&2
+fi
+exit 0

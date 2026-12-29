@@ -25,3 +25,12 @@ test('唯一的已有安装按更新处理并跳过目录选择页', () => {
 test('检测到多个安装目录时仍使用默认目录并显示目录选择页', () => {
   assert.match(nsi, /StrCmp \$2 1 detectFound\s*\r?\n\s*;[^\r\n]*\r?\n\s*StrCpy \$INSTDIR "\$LOCALAPPDATA\\Programs\\\$\{PRODUCT_NAME\}"/)
 })
+
+test('插件安装失败只告警，不弹窗阻塞安装流程', () => {
+  const fn = nsi.match(/Function InstallPlugins[\s\S]*?FunctionEnd/)[0]
+  assert.doesNotMatch(fn, /MessageBox/)
+  assert.doesNotMatch(fn, /Abort/)
+  assert.doesNotMatch(fn, /SetErrorLevel/)
+  assert.match(fn, /ExecWait '"\$INSTDIR\\\$\{EXE\}" --install-plugins' \$0/)
+  assert.match(fn, /警告：插件安装失败/)
+})

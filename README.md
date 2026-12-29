@@ -50,7 +50,7 @@ src/
   preload/       预加载桥：向渲染进程暴露 packApi
   shared/        主进程与渲染进程共享的类型、常量
   renderer/      渲染进程：参数表单、进度面板、缓存管理、更新日志（React）
-templates/app/   生成的应用模板：鉴权门 + dsh web 预热 + 插件挂载 + 窗口栏 + 快捷键持久化
+templates/app/   生成的应用模板：鉴权门 + dsh web 预热 + 插件安装 + 窗口栏 + 快捷键持久化
 scripts/         打包工具自身的构建与测试脚本
 tests/           单元测试（node:test）
 ```

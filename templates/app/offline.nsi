@@ -183,7 +183,7 @@ Function InstallPlugins
   SetDetailsPrint both
   ClearErrors
   FileOpen $0 "$PLUGINSDIR\plugins.txt" r
-  IfErrors failed
+  IfErrors unreadable
   StrCpy $2 0
   loop:
     ClearErrors
@@ -198,34 +198,31 @@ Function InstallPlugins
     Goto trim
   printTarget:
     StrCmp $1 "" loop
-    DetailPrint "待挂载插件：$1"
+    DetailPrint "待安装插件：$1"
     IntOp $2 $2 + 1
     Goto loop
   done:
     FileClose $0
     ClearErrors
     StrCmp $2 0 empty
-  retryPlugins:
-    DetailPrint "正在安装并挂载 $2 个插件…"
+    DetailPrint "正在安装 $2 个插件…"
     ClearErrors
     ExecWait '"$INSTDIR\${EXE}" --install-plugins' $0
     IfErrors pluginFailed
     StrCmp $0 0 installed
   pluginFailed:
-    DetailPrint "插件挂载失败，请检查插件源和启动日志。"
-    MessageBox MB_ICONSTOP|MB_RETRYCANCEL "插件挂载失败。请确认程序已退出并检查插件源，点击「重试」重新挂载。取消后可通过系统设置卸载已安装的应用。" /SD IDCANCEL IDRETRY retryPlugins
-    SetErrorLevel 3
-    Abort
+    ; 插件安装失败只告警，不阻塞安装流程：应用本体已安装完成，退出码保持成功。
+    DetailPrint "警告：插件安装失败（退出码 $0），应用已安装。请检查插件源和启动日志，稍后重新安装本应用或重新打包修复插件。"
+    Return
   installed:
-    DetailPrint "插件挂载完成（$2 个）。"
+    DetailPrint "插件安装完成（$2 个）。"
     Return
   empty:
-    DetailPrint "未配置挂载插件。"
+    DetailPrint "未配置要安装的插件。"
     Return
-  failed:
-    DetailPrint "无法读取挂载插件列表。"
-    SetErrorLevel 3
-    Abort
+  unreadable:
+    DetailPrint "警告：无法读取待安装插件列表，已跳过插件安装。"
+    Return
 FunctionEnd
 
 Section "Install"

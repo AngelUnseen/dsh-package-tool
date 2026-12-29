@@ -645,7 +645,7 @@ export default function App() {
                   {textField('pythonVersion', 'Python 版本', '', { mono: true, readOnly: true })}
                   {textField('npmRegistry', '运行时 npm 仓库', '留空使用本机配置，例如 https://npm.example.com/', { required: false })}
                   <div className="field full" data-field="pluginTargets">
-                    <label>挂载插件</label>
+                    <label>安装插件</label>
                     <div className="tag-input" onClick={focusPluginInput}>
                       {pluginTags.map((tag, i) => (
                         <span className="tag" key={`${tag}-${i}`}>

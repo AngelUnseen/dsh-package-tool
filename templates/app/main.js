@@ -1170,7 +1170,7 @@ if (process.platform === 'win32' && process.argv.includes('--install-plugins')) 
       .then(installPlugins)
       .then(() => app.exit(0))
       .catch(error => {
-        log('安装阶段挂载插件失败：' + error.message)
+        log('安装阶段插件安装失败：' + error.message)
         app.exit(1)
       })
   }
