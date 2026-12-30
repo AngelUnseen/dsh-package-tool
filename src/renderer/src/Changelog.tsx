@@ -13,6 +13,16 @@ const sectionIcons: Record<Section, string> = {
 
 const releases: Release[] = [
   {
+    version: '0.4.1',
+    新功能: [],
+    优化: [
+      '方德打包改为直连镜像 CDN 下载构建工具，下载中断时自动重试'
+    ],
+    修复: [
+      '修复方德打包因 Electron 或 FPM 下载中断而失败的问题'
+    ]
+  },
+  {
     version: '0.4.0',
     新功能: ['打包时可选择隐藏官方登录入口'],
     优化: [

@@ -27,8 +27,8 @@ async function buildPackage(stagingDir: string, config: PackConfig, log: LogFn, 
   const icon = join(stagingDir, 'icon.ico')
   await mkdir(config.outputDir, { recursive: true })
 
-  // Windows 直接访问 CDN，避免 app-builder 在镜像入口重定向时反复断连。
-  const mirror = isWindows ? 'https://cdn.npmmirror.com/binaries/' : 'https://npmmirror.com/mirrors/'
+  // 直连 CDN，避免 app-builder 在镜像入口 302 跳转时反复断连。
+  const mirror = 'https://cdn.npmmirror.com/binaries/'
   process.env.ELECTRON_MIRROR ||= mirror + 'electron/'
   process.env.ELECTRON_BUILDER_BINARIES_MIRROR ||= mirror + 'electron-builder-binaries/'
 

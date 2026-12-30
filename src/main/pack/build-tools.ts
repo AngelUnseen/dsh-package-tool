@@ -4,6 +4,22 @@ import type { LogFn } from './materials'
 
 export const electronVersion = '44.11.5'
 
+// app-builder 下载失败即退出且不重试。网络抖动导致的 EOF 由外层重试兜底。
+const downloadAttempts = 3
+
+async function retryDownload(name: string, run: () => Promise<unknown>, log: LogFn) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await run()
+    } catch (error) {
+      if (attempt >= downloadAttempts) throw error
+      const reason = (error instanceof Error ? error.message : String(error)).split('\n')[0].slice(0, 200)
+      log(`准备 ${name} 失败，稍后重试（${attempt}/${downloadAttempts - 1}）：${reason}`)
+      await new Promise(resolve => setTimeout(resolve, 3000 * attempt))
+    }
+  }
+}
+
 // 与 electron-builder 24.13.3 使用相同的下载器、缓存目录及 NSIS 校验值。
 export async function prepareBuildTools(windows: boolean, electron: boolean, log: LogFn) {
   const load = createRequire(require.resolve('electron-builder'))
@@ -11,7 +27,7 @@ export async function prepareBuildTools(windows: boolean, electron: boolean, log
   const { getBinFromUrl } = load('app-builder-lib/out/binDownload')
   const jobs: Promise<unknown>[] = []
   function start(name: string, run: () => Promise<unknown>) {
-    jobs.push(timed(log, '准备 ' + name, run))
+    jobs.push(timed(log, '准备 ' + name, () => retryDownload(name, run, log)))
   }
   if (electron) {
     const options = { version: electronVersion, platform: windows ? 'win32' : 'linux', arch: 'x64' }
