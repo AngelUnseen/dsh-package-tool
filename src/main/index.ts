@@ -53,9 +53,9 @@ function normalizeConfig(input: unknown, loading = false): PackConfig {
     } else if (key === 'authMethod') {
       if (AUTH_METHODS.some((m) => m.id === value)) config.authMethod = value as AuthMethod
       else if (!loading) throw new Error('请选择有效的鉴权方式')
-    } else if (key === 'sessionArchiveEnabled') {
-      // 打包开关；旧配置缺失或非法时沿用默认值（开启）。
-      config[key] = typeof value === 'boolean' ? value : DEFAULT_CONFIG.sessionArchiveEnabled
+    } else if (key === 'sessionArchiveEnabled' || key === 'hideOfficialAccount') {
+      // 打包开关；旧配置缺失或非法时沿用默认值。
+      config[key] = typeof value === 'boolean' ? value : DEFAULT_CONFIG[key]
     } else if (typeof value === 'string') {
       (config as unknown as Record<string, string>)[key] = value.trim()
     } else if (!loading && key !== 'pnpmVersion' && key !== 'pythonVersion') {

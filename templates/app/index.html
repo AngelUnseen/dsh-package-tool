@@ -15,6 +15,7 @@
   /* DeepSeek Harness 品牌：鲸鱼深藏青 */
   --brand:oklch(32% 0.035 255);
   --brand-soft:oklch(96% 0.012 255);
+  --line-strong:oklch(84% 0.014 250);
   --danger:oklch(56% 0.185 25);
   --shadow-1:0 1px 2px oklch(30% 0.02 255 / .05);
   --shadow-2:0 6px 20px oklch(35% 0.03 255 / .10),0 1px 3px oklch(35% 0.03 255 / .06);
@@ -78,6 +79,14 @@ body{margin:0;background:var(--surface);color:var(--ink);font:13px/1.5 var(--fon
   margin:0;color:var(--danger);font-size:12.5px;line-height:1.6;
   text-align:center;overflow-wrap:anywhere;
 }
+.btn-retry{
+  margin-top:22px;padding:9px 20px;border:1px solid var(--line-strong);border-radius:7px;
+  background:var(--surface);color:var(--ink);font:600 12.5px/1.5 var(--font);
+  cursor:pointer;box-shadow:var(--shadow-1);
+}
+.btn-retry:hover{background:var(--brand-soft);border-color:var(--brand)}
+.btn-retry:focus-visible{outline:none;box-shadow:0 0 0 3px var(--brand-soft)}
+.btn-retry:disabled{cursor:default;opacity:.6}
   </style>
   <link rel="stylesheet" href="gate.css">
 </head>
@@ -100,7 +109,8 @@ body{margin:0;background:var(--surface);color:var(--ink);font:13px/1.5 var(--fon
 
     <section class="fail" id="fail" hidden role="alert">
       <img class="fail-mark" src="icon.png" alt="">
-      <p class="fail-text" id="failMsg">本地工作台未能就绪，请退出托盘应用后重新启动。</p>
+      <p class="fail-text" id="failMsg">本地工作台未能就绪，请点击「重试启动」或退出托盘应用后重新启动。</p>
+      <button type="button" class="btn-retry" id="retryBtn">重试启动</button>
     </section>
   </main>
   <script>
@@ -113,6 +123,16 @@ body{margin:0;background:var(--surface);color:var(--ink);font:13px/1.5 var(--fon
     } else if (message) {
       document.getElementById('statusText').textContent = message
     }
+    const retry = document.getElementById('retryBtn')
+    retry.addEventListener('click', async () => {
+      retry.disabled = true
+      retry.textContent = '正在重试…'
+      try {
+        if (await window.loginApi.retryBoot()) return
+      } catch { /* 由主进程拒绝时恢复按钮 */ }
+      retry.disabled = false
+      retry.textContent = '重试启动'
+    })
   </script>
 </body>
 </html>

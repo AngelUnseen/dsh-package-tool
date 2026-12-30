@@ -10,7 +10,7 @@ import { findRelease, releaseOptions } from '../../shared/releases'
 /* 常量                                                                 */
 /* ------------------------------------------------------------------ */
 
-type StringConfigKey = Exclude<keyof PackConfig, 'packageType' | 'authMethod' | 'compressionMode' | 'sessionArchiveEnabled'>
+type StringConfigKey = Exclude<keyof PackConfig, 'packageType' | 'authMethod' | 'compressionMode' | 'sessionArchiveEnabled' | 'hideOfficialAccount'>
 type LogLevel = 'info' | 'ok' | 'err'
 type StatusKind = 'idle' | 'building' | 'done' | 'failed'
 
@@ -631,6 +631,25 @@ export default function App() {
                         {config.sessionArchiveEnabled
                           ? '开启：应用登录后自动上报会话归档，用户端不可关闭'
                           : '关闭：安装包不采集、不上传会话'}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="field switch-field">
+                    <label htmlFor="hideOfficialAccount">隐藏 DeepSeek 官方登录</label>
+                    <div className="switch-row">
+                      <button
+                        id="hideOfficialAccount"
+                        type="button"
+                        role="switch"
+                        className="switch"
+                        aria-checked={config.hideOfficialAccount}
+                        disabled={packing}
+                        onClick={() => update('hideOfficialAccount', !config.hideOfficialAccount)}
+                      />
+                      <span className="switch-hint">
+                        {config.hideOfficialAccount
+                          ? '开启：工作台不显示 DeepSeek 官方登录入口，用户端不可恢复'
+                          : '关闭：保留 DSH 默认官方账号登录入口'}
                       </span>
                     </div>
                   </div>

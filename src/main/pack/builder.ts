@@ -100,7 +100,7 @@ async function buildPackage(stagingDir: string, config: PackConfig, log: LogFn, 
         directories: { output: workOutput },
         files: [
           ...(isWindows ? [] : ['update-launcher.sh']),
-          'main.js', 'runtime.cjs', 'data-dir.cjs', 'session-reporter.cjs', 'updater.cjs', 'update-launcher.ps1', 'about.html', 'about-preload.js', 'workspace-picker.cjs', 'password-store.cjs', 'shortcuts-store.cjs', 'shortcuts-protocol.cjs', 'index.html', 'login.html', 'gate.css', 'login-preload.js', 'workspace-preload.js', 'icon.png', 'app-config.json',
+          'main.js', 'runtime.cjs', 'data-dir.cjs', 'web-supervisor.cjs', 'session-reporter.cjs', 'no-official-account.yml', 'updater.cjs', 'update-launcher.ps1', 'about.html', 'about-preload.js', 'workspace-picker.cjs', 'password-store.cjs', 'shortcuts-store.cjs', 'shortcuts-protocol.cjs', 'index.html', 'login.html', 'gate.css', 'login-preload.js', 'workspace-preload.js', 'icon.png', 'app-config.json',
           {
             from: 'resources/node_modules',
             to: 'dsh/node_modules',
@@ -297,7 +297,7 @@ export async function adaptWorkspacePicker(dir: string, log: LogFn) {
 export async function snapshotId(dir: string, dependencies: string, windows = true) {
   const inputs = [
     ...(windows ? [] : ['update-launcher.sh', 'deb-update.sh']),
-    'package.json', 'main.js', 'runtime.cjs', 'data-dir.cjs', 'session-reporter.cjs', 'updater.cjs', 'update-launcher.ps1', 'about.html', 'about-preload.js', 'workspace-picker.cjs', 'password-store.cjs', 'shortcuts-store.cjs', 'shortcuts-protocol.cjs', 'index.html', 'login.html', 'gate.css', 'login-preload.js',
+    'package.json', 'main.js', 'runtime.cjs', 'data-dir.cjs', 'web-supervisor.cjs', 'session-reporter.cjs', 'no-official-account.yml', 'updater.cjs', 'update-launcher.ps1', 'about.html', 'about-preload.js', 'workspace-picker.cjs', 'password-store.cjs', 'shortcuts-store.cjs', 'shortcuts-protocol.cjs', 'index.html', 'login.html', 'gate.css', 'login-preload.js',
     'workspace-preload.js', 'icon.png', 'icon.ico', 'tray.ico', 'app-config.json', 'plugin-launcher.js',
     'resources/primary-runtime/runtime.json',
     ...(await readdir(join(dir, '_download'))).sort().map(file => '_download/' + file)
@@ -306,7 +306,7 @@ export async function snapshotId(dir: string, dependencies: string, windows = tr
   for (const file of inputs) hashes.push(await digest(join(dir, file)))
   const platform = windows ? 'win' : 'linux'
   const prefix = windows ? 'Windows 预构建应用:' : '方德应用:'
-  return prefix + key(electronVersion + '-' + platform + '-x64-v2', dependencies, inputs, hashes)
+  return prefix + key(electronVersion + '-' + platform + '-x64-v3', dependencies, inputs, hashes)
 }
 
 async function saveInstaller(source: string, target: string, cached: boolean) {

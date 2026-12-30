@@ -15,6 +15,8 @@ export interface PackConfig {
   authMethod: AuthMethod
   /** 打包开关：是否开启会话归档上报（写入 app-config.json，用户侧不提供关闭入口） */
   sessionArchiveEnabled: boolean
+  /** 打包开关：是否隐藏 DSH 官方账号登录入口（写入 app-config.json，用户侧不可恢复） */
+  hideOfficialAccount: boolean
   nodePackages: string
   npmRegistry: string
   pluginTargets: string
@@ -57,6 +59,7 @@ export const DEFAULT_CONFIG: PackConfig = {
   authBaseUrl: 'http://10.20.8.15:8080',
   authMethod: 'dshhub',
   sessionArchiveEnabled: true,
+  hideOfficialAccount: true,
   nodePackages: DEFAULT_RELEASE.node,
   npmRegistry: '',
   pluginTargets: 'dsh-mcp-connector',

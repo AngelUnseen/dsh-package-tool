@@ -1,0 +1,10 @@
+# Injected via --patch (highest precedence layer) when hideOfficialAccount is enabled.
+# Disables the official DeepSeek account sign-in surface in the workbench.
+- id: deepseek-account
+  disabled: true
+- id: llm-deepseek-account
+  disabled: true
+- id: ui-settings-account
+  disabled: true
+- id: ui-account-notifications
+  disabled: true

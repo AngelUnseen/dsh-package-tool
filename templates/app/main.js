@@ -1,12 +1,12 @@
 const { app, BrowserWindow, Tray, Menu, session, ipcMain, nativeTheme, safeStorage, WebContentsView } = require('electron')
 const { spawn } = require('node:child_process')
-const netCore = require('node:net')
 const path = require('node:path')
 const fs = require('node:fs')
 
 const packagedResources = process.resourcesPath
 const config = require('./app-config.json')
 const { migrateDataDir } = require('./data-dir.cjs')
+const { choosePort, MAX_WEB_RESTARTS, WEB_RESTART_DELAYS } = require('./web-supervisor.cjs')
 // 旧版数据目录为 dsh-offline，升级后整体迁到 DeepSeek Harness；迁移失败时暂用旧目录，下次启动重试。
 const dataMigration = migrateDataDir(app.getPath('appData'), config.profile)
 const dataDir = dataMigration.dir
@@ -19,8 +19,10 @@ const updater = require('./updater.cjs')
 const debUpdate = process.platform === 'linux' && process.arch === 'x64'
 const supportsUpdates = process.platform === 'win32' || debUpdate
 const host = config.webHost || '127.0.0.1'
-const port = Number(config.webPort || 3080)
-const webUrl = `http://${host}:${port}`
+const basePort = Number(config.webPort || 3080)
+// 默认端口被占用时顺延到空闲端口，实际端口随每次启动更新，所有本地工作台地址都读 webUrl。
+let port = basePort
+let webUrl = `http://${host}:${port}`
 
 // 鉴权方式实现表：兼容当前账号密码 + CSRF 流程的方式，由打包工具注入 authPaths 即可，仅路径不同可复用此流程，协议不同需扩展执行器。
 const AUTH_METHODS = {
@@ -62,6 +64,24 @@ function themeSourceFor(dark) {
 }
 // 会话归档上报总开关：打包时写入，旧配置缺失时按开启处理；用户侧无关闭入口。
 const sessionArchiveEnabled = config.sessionArchiveEnabled !== false
+// 隐藏 DSH 官方账号登录入口：打包时写入，旧配置缺失时按隐藏处理；用户侧无恢复入口。
+// 写入应用私有目录再以 --patch 传给 dsh（高于 profile 配置层），不改写用户 profile。
+const hideOfficialAccount = config.hideOfficialAccount !== false
+const officialAccountPatchSource = path.join(__dirname, 'no-official-account.yml')
+function officialAccountPatchPath() {
+  if (!hideOfficialAccount) return ''
+  const target = path.join(dataDir, 'no-official-account.yml')
+  try {
+    const content = fs.readFileSync(officialAccountPatchSource, 'utf8')
+    if (!fs.existsSync(target) || fs.readFileSync(target, 'utf8') !== content) {
+      fs.writeFileSync(target, content, 'utf8')
+    }
+    return target
+  } catch (error) {
+    log('隐藏官方登录入口补丁写入失败：' + error.message)
+    return ''
+  }
+}
 
 let gate
 let workspace
@@ -96,6 +116,9 @@ const passwordStore = require('./password-store.cjs')({
   scope: [config.profile, authConfig.baseUrl]
 })
 let webChild = null
+let webReady = false
+let webRestarts = 0
+let recoveringWeb = false
 let stopping = false
 let webError = ''
 let workspaceUrl = ''
@@ -121,15 +144,18 @@ async function showStatus(message, error = false) {
 
 function startWeb() {
   const args = ['--profile', config.profile, '--no-open', '--host', host, '--port', String(port)]
-  webChild = spawn(process.execPath, [dshLauncher, ...args], {
+  const accountPatch = officialAccountPatchPath()
+  if (accountPatch) args.push('--patch', accountPatch)
+  const child = spawn(process.execPath, [dshLauncher, ...args], {
     stdio: process.platform === 'win32' ? ['ignore', 'pipe', 'pipe', 'ipc'] : 'pipe',
     cwd: dshHome,
     env: childEnv(),
     windowsHide: true,
     detached: process.platform !== 'win32'
   })
+  webChild = child
   if (process.platform === 'win32') {
-    require('./workspace-picker.cjs').serve(webChild, async () => {
+    require('./workspace-picker.cjs').serve(child, async () => {
       if (!allowed || stopping || !workspace || workspace.isDestroyed()) return null
       const result = await require('electron').dialog.showOpenDialog(workspace, {
         title: '选择工作区目录', properties: ['openDirectory']
@@ -138,7 +164,7 @@ function startWeb() {
     }, log)
   }
   // DSH 在 stdout 上发布当前进程的登录地址。裸端口没有本次会话的凭据。
-  const lines = require('node:readline').createInterface({ input: webChild.stdout })
+  const lines = require('node:readline').createInterface({ input: child.stdout })
   lines.on('line', line => {
     if (!line.startsWith('dsh web: http')) return
     const address = line.slice('dsh web: '.length).trim()
@@ -148,15 +174,11 @@ function startWeb() {
       workspaceUrl = url.href
     }
   })
-  webChild.stderr?.on('data', (chunk) => log(chunk))
-  webChild.on('error', error => { webError = error.message })
-  webChild.on('close', code => {
-    webChild = null
-    if (!stopping) {
-      webError ||= 'DSH 本地服务已退出，代码 ' + code
-      log(webError)
-      fatal(webError)
-    }
+  child.stderr?.on('data', (chunk) => log(chunk))
+  child.on('error', error => { webError = error.message })
+  child.on('close', code => {
+    if (webChild === child) webChild = null
+    if (!stopping) handleWebExit(code)
   })
 }
 
@@ -164,6 +186,7 @@ async function waitForWeb() {
   const deadline = Date.now() + 60000
   while (!stopping && Date.now() < deadline) {
     if (webError) throw new Error(webError)
+    if (!webChild) throw new Error('DSH 本地服务已退出')
     if (workspaceUrl) return
     await delay(250)
   }
@@ -482,19 +505,24 @@ async function navigate(window, url, name) {
   }
 }
 
-async function prewarm() {
-  await new Promise((resolve, reject) => {
-    const probe = netCore.createServer()
-    probe.once('error', () => reject(new Error('本机端口 ' + port + ' 已占用，请关闭占用程序后重试')))
-    probe.listen(port, host, () => probe.close(resolve))
-  })
+// 从默认端口起顺延探测空闲端口，再启动本地服务并预热工作台窗口。
+async function bootWeb() {
+  port = await choosePort({ basePort, host, log })
+  webUrl = `http://${host}:${port}`
+  workspaceUrl = ''
+  webError = ''
   await prepareProfile()
   if (stopping) return
   startWeb()
   await waitForWeb()
   if (stopping || webError) return
-  await navigate(workspace, workspaceUrl, '本地工作台')
-  log('本地工作台预热完成')
+  if (workspace && !workspace.isDestroyed()) await navigate(workspace, workspaceUrl, '本地工作台')
+  log('本地工作台预热完成（端口 ' + port + '）')
+}
+
+async function prewarm() {
+  await bootWeb()
+  webReady = true
 }
 
 function fatal(message) {
@@ -504,7 +532,60 @@ function fatal(message) {
   log(message)
   workspace?.hide()
   if (!background) gate.show()
-  showStatus(message + '。请退出托盘应用后重新启动。', true).catch(log)
+  showStatus(message + '。可点击「重试启动」，或退出托盘应用后重新启动。', true).catch(log)
+}
+
+// 本地服务退出：首次启动失败或恢复次数用尽时进入失败态；运行期偶发退出则由 recoverWeb 自动拉起。
+function handleWebExit(code) {
+  const reason = webError || 'DSH 本地服务已退出，代码 ' + code
+  webError = reason
+  log(reason)
+  // 恢复流程自身拉起的子进程退出由 recoverWeb 的 waitForWeb 捕获，避免重复触发恢复。
+  if (recoveringWeb) return
+  if (!webReady || webRestarts >= MAX_WEB_RESTARTS) {
+    fatal(reason)
+    return
+  }
+  void recoverWeb(reason)
+}
+
+async function recoverWeb(reason, immediate = false) {
+  if (recoveringWeb || stopping || webChild) return
+  recoveringWeb = true
+  try {
+    if (!allowed && gate && !background) showStatus('正在恢复本地服务…').catch(log)
+    for (let attempt = 1; attempt <= MAX_WEB_RESTARTS && !stopping; attempt++) {
+      webRestarts = attempt
+      const wait = immediate && attempt === 1 ? 0 : WEB_RESTART_DELAYS[attempt - 1]
+      if (wait) {
+        log('本地服务异常退出，' + (wait / 1000) + ' 秒后尝试恢复（' + attempt + '/' + MAX_WEB_RESTARTS + '）')
+        await delay(wait)
+      } else {
+        log('手动重试启动本地服务（' + attempt + '/' + MAX_WEB_RESTARTS + '）')
+      }
+      if (stopping) return
+      try {
+        await bootWeb()
+      } catch (error) {
+        webError = error.message
+        log('本地服务恢复失败：' + error.message)
+        continue
+      }
+      if (stopping || !webChild || webError) continue
+      webReady = true
+      webError = ''
+      log('本地服务已恢复（端口 ' + port + '）')
+      if (allowed) {
+        if (!background) restore()
+      } else if (gate && !background) {
+        showStatus('正在准备工作台…').catch(log)
+      }
+      return
+    }
+    if (!stopping) fatal(reason)
+  } finally {
+    recoveringWeb = false
+  }
 }
 
 // 去掉启动时一次性 token 的本机工作台地址；本机 Cookie 仍在，重登后可直接加载。
@@ -653,6 +734,17 @@ function setupLoginIpc() {
   handle('login:clear', () => {
     clearCredentials()
     return { ok: true }
+  })
+  ipcMain.handle('status:retry', (event) => {
+    const contents = gate?.webContents
+    if (!contents || contents.isDestroyed() || event.sender !== contents ||
+        event.senderFrame !== contents.mainFrame ||
+        !event.senderFrame.url.startsWith(statusUrl + '?')) {
+      throw new Error('仅允许本地状态页调用')
+    }
+    if (stopping || webChild || recoveringWeb) return false
+    void recoverWeb('本地服务未就绪', true)
+    return true
   })
 }
 

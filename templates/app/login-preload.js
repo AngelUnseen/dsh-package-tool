@@ -5,7 +5,8 @@ const { contextBridge, ipcRenderer } = require('electron')
 contextBridge.exposeInMainWorld('loginApi', {
   bootstrap: () => ipcRenderer.invoke('login:bootstrap'),
   submit: (payload) => ipcRenderer.invoke('login:submit', payload),
-  clear: () => ipcRenderer.invoke('login:clear')
+  clear: () => ipcRenderer.invoke('login:clear'),
+  retryBoot: () => ipcRenderer.invoke('status:retry')
 })
 
 if (['win32', 'linux'].includes(process.platform)) {
