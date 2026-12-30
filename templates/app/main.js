@@ -143,9 +143,11 @@ async function showStatus(message, error = false) {
 }
 
 function startWeb() {
-  const args = ['--profile', config.profile, '--no-open', '--host', host, '--port', String(port)]
+  // 启动器遇到首个 Web 参数后会将剩余参数全部转交给应用。
+  const args = ['--profile', config.profile]
   const accountPatch = officialAccountPatchPath()
   if (accountPatch) args.push('--patch', accountPatch)
+  args.push('--no-open', '--host', host, '--port', String(port))
   const child = spawn(process.execPath, [dshLauncher, ...args], {
     stdio: process.platform === 'win32' ? ['ignore', 'pipe', 'pipe', 'ipc'] : 'pipe',
     cwd: dshHome,

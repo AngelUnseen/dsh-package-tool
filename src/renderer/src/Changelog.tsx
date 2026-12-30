@@ -13,6 +13,12 @@ const sectionIcons: Record<Section, string> = {
 
 const releases: Release[] = [
   {
+    version: '0.4.2',
+    新功能: [],
+    优化: [],
+    修复: ['修复打包时选择隐藏官方登录入口后，DSH 无法启动的问题']
+  },
+  {
     version: '0.4.1',
     新功能: [],
     优化: [],

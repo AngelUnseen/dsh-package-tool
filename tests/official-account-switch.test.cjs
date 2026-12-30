@@ -42,7 +42,7 @@ test('壳层按打包开关以 --patch 注入禁用补丁', async () => {
   const source = await fs.readFile(path.join(root, 'templates/app/main.js'), 'utf8')
   // 旧配置没有该字段时按隐藏处理，保持内网应用不出现官方登录入口。
   assert.match(source, /const hideOfficialAccount = config\.hideOfficialAccount !== false/)
-  assert.match(source, /args\.push\('--patch', accountPatch\)/)
+  assert.match(source, /const args = \['--profile', config\.profile\]\s+const accountPatch = officialAccountPatchPath\(\)\s+if \(accountPatch\) args\.push\('--patch', accountPatch\)\s+args\.push\('--no-open'/)
   assert.match(source, /officialAccountPatchPath\(\)/)
 
   const patch = await fs.readFile(path.join(root, 'templates/app/no-official-account.yml'), 'utf8')
