@@ -41,8 +41,11 @@ async function buildPackage(stagingDir: string, config: PackConfig, log: LogFn, 
   // builder 24 对 7z 的 normal 也使用 -mx=9。显式选择标准级别，降低压缩内存占用。
   if (isWindows) process.env.ELECTRON_BUILDER_COMPRESSION_LEVEL = fast ? '1' : previousLevel || '5'
   let tools: Promise<void> | undefined
+  let toolsFailed = false
+  let packaged = false
   const startTools = (electron: boolean) => {
     tools ??= prepareBuildTools(isWindows, electron, log).catch(error => {
+      toolsFailed = true
       log('预下载失败，交由 electron-builder 处理：' + error)
     })
   }
@@ -120,6 +123,7 @@ async function buildPackage(stagingDir: string, config: PackConfig, log: LogFn, 
         // extraResources 会从 app.asar 排除同名文件，登录页需要同目录的 icon.png。
         extraResources: ['tray.ico', 'icon.ico'],
         afterPack: async ({ appOutDir }) => {
+          packaged = true
           report('Electron 准备及 ASAR 归档')
           appDir = appOutDir
           const root = join(appOutDir, 'resources')
@@ -178,10 +182,25 @@ async function buildPackage(stagingDir: string, config: PackConfig, log: LogFn, 
         }
       }
     })
-    const results = await timed(log, 'electron-builder', () => isWindows
+    const execute = () => isWindows
       ? monitorWindowsOutput(workOutput, log, phase, () =>
         archive ? run() : withAsarPrefetch(stagingDir, log, phase, run))
-      : run(), !isWindows)
+      : run()
+    let results: Awaited<ReturnType<typeof build>>
+    try {
+      results = await timed(log, 'electron-builder', execute, !isWindows)
+    } catch (error) {
+      // 预下载失败后由 electron-builder 自行下载，网络抖动时可能直接失败。
+      // 此时尚未进入 afterPack，组装目录完整，补做预下载并清理输出后重试一次。
+      if (!isWindows || archive || packaged || !toolsFailed) throw error
+      const reason = (error instanceof Error ? error.message : String(error)).split('\n')[0].slice(0, 200)
+      log('Windows 打包失败，补做预下载后重试一次：' + reason)
+      await rm(workOutput, { recursive: true, force: true, maxRetries: 3 })
+      await prepareBuildTools(true, true, log).catch(toolError => {
+        log('预下载失败，交由 electron-builder 处理：' + toolError)
+      })
+      results = await timed(log, 'electron-builder', execute, !isWindows)
+    }
     report('压缩及生成安装包')
     phase('save')
     const result = results.find((file) => file.endsWith(isWindows ? '.exe' : '.deb'))
