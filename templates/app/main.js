@@ -877,7 +877,7 @@ function setupAboutIpc() {
     // 只复制版本和平台字段，不传递整个配置或接受页面指定的剪贴板内容。
     require('electron').clipboard.writeText([
       'DeepSeek Harness ' + info.version,
-      'DSH: ' + info.dsh,
+      '内核版本: ' + info.dsh,
       'Node.js: ' + (config.nodeVersion || '未知'),
       'Python: ' + (config.pythonVersion || '未知'),
       'Electron: ' + process.versions.electron,

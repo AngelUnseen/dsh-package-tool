@@ -220,7 +220,7 @@ test('关于弹窗展示版本和平台，复制信息不包含鉴权配置，Wi
     assert.equal(handlers['about:copy']({ ...event, sender: {} }), false)
     assert.equal(copied, undefined)
     assert.equal(handlers['about:copy'](event), true)
-    assert.equal(copied, ['DeepSeek Harness 1.2.3', 'DSH: 0.2.2', 'Node.js: 24', 'Python: 3.12',
+    assert.equal(copied, ['DeepSeek Harness 1.2.3', '内核版本: 0.2.2', 'Node.js: 24', 'Python: 3.12',
       'Electron: 44', 'Platform: ' + (platform === 'win32' ? 'Windows' : 'Linux') + ' x64', 'Profile: pmx'].join('\n'))
     handlers['about:update'](event)
     assert.deepEqual(calls, ['close', 'update'])
