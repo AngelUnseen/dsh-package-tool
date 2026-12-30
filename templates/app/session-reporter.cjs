@@ -2,7 +2,7 @@
 
 // 一次性会话归档上报进程。
 // 由壳层在登录完成后按周期拉起，完成一轮后退出：扫描会话变化 → 调本机 dsh web 导出 ZIP
-// → 校验 ZIP 头部 → 算 sha256 → 流式上传到 DSHHub。失败只记本地状态稍后重试，不触碰界面。
+// → 校验 ZIP 头部与对话事件 → 算 sha256 → 流式上传到 DSHHub。失败只记本地状态稍后重试，不触碰界面。
 // 依赖 IPC 与壳层交互登录态（Cookie / XSRF / 静默重登），自身不读取凭据文件。
 
 const fs = require('node:fs')
@@ -22,6 +22,7 @@ const DEFAULTS = {
   idleMs: 60 * 1000,
   sessionIntervalMs: 5 * 60 * 1000,
   backoffMs: [60 * 1000, 5 * 60 * 1000, 15 * 60 * 1000, 60 * 60 * 1000],
+  maxExportFailures: 8,
   maxSessionsPerRun: 10,
   maxRunMs: 60 * 1000,
   spoolLimitBytes: 50 * 1024 * 1024,
@@ -124,12 +125,22 @@ async function saveState(stateFile, state) {
 
 /* ------------------------------ ZIP 头部校验 ------------------------------ */
 
-async function readFirstLine(filePath, start, length, method) {
+const CONVERSATION_EVENT_TYPES = new Set(['user/message', 'assistant/message'])
+const MAX_SCAN_BYTES = 128 * 1024 * 1024
+const MAX_LINE_BYTES = 4 * 1024 * 1024
+
+function isConversationEvent(event) {
+  return Boolean(event && typeof event === 'object' && CONVERSATION_EVENT_TYPES.has(event.type))
+}
+
+// 流式读取 ZIP 内 session.v4.jsonl：校验首行 header，并扫描是否存在有效对话事件。
+// 找到第一条对话事件即提前结束；返回 null 表示条目不合法或读取失败。
+function scanArchiveSession(filePath, start, length, method) {
   return new Promise((resolve) => {
     let settled = false
     let source = null
     let stream = null
-    const timer = setTimeout(() => finish(null), 5000)
+    const timer = setTimeout(() => finish(null), 15000)
     timer.unref?.()
     function finish(value) {
       if (settled) return
@@ -154,30 +165,71 @@ async function readFirstLine(filePath, start, length, method) {
       finish(null)
       return
     }
-    const chunks = []
+
+    let header = null
+    let pending = Buffer.alloc(0)
     let total = 0
-    stream.on('data', (chunk) => {
-      chunks.push(chunk)
-      total += chunk.length
-      const buf = Buffer.concat(chunks)
-      const newline = buf.indexOf(0x0a)
-      if (newline >= 0) {
-        finish(buf.subarray(0, newline).toString('utf8').replace(/\r$/, ''))
-      } else if (total > 4 * 1024 * 1024) {
-        finish(null)
+    function handleLine(raw) {
+      const line = raw.replace(/\r$/, '')
+      if (!line) return true
+      let event
+      try { event = JSON.parse(line) } catch { return true }
+      if (!header) {
+        if (!event || event.type !== 'session' || event.version !== 4 ||
+          typeof event.id !== 'string' || !SESSION_ID_RE.test(event.id)) {
+          finish(null)
+          return false
+        }
+        header = event
+        return true
       }
+      if (isConversationEvent(event)) {
+        finish({ header, hasConversation: true })
+        return false
+      }
+      return true
+    }
+    stream.on('data', (chunk) => {
+      total += chunk.length
+      if (total > MAX_SCAN_BYTES) {
+        finish(null)
+        return
+      }
+      const buf = pending.length ? Buffer.concat([pending, chunk]) : chunk
+      let pos = 0
+      while (true) {
+        const newline = buf.indexOf(0x0a, pos)
+        if (newline < 0) break
+        const lineBuf = buf.subarray(pos, newline)
+        pos = newline + 1
+        if (lineBuf.length > MAX_LINE_BYTES) {
+          finish(null)
+          return
+        }
+        if (!handleLine(lineBuf.toString('utf8'))) return
+      }
+      pending = pos < buf.length ? Buffer.from(buf.subarray(pos)) : Buffer.alloc(0)
     })
     stream.on('end', () => {
-      const buf = Buffer.concat(chunks)
-      const newline = buf.indexOf(0x0a)
-      finish(buf.subarray(0, newline >= 0 ? newline : buf.length).toString('utf8').replace(/\r$/, ''))
+      if (!header) {
+        finish(null)
+        return
+      }
+      if (pending.length) {
+        if (pending.length > MAX_LINE_BYTES) {
+          finish(null)
+          return
+        }
+        if (!handleLine(pending.toString('utf8'))) return
+      }
+      finish({ header, hasConversation: false })
     })
     stream.on('error', () => finish(null))
   })
 }
 
-// 读取 ZIP 根目录 session.v4.jsonl 的首行 header；不是合法 v4 会话包返回 null。
-async function readArchiveSessionHeader(filePath) {
+// 读取 ZIP 根目录 session.v4.jsonl 的 header 与对话事件标记；不是合法 v4 会话包返回 null。
+async function inspectArchiveSession(filePath) {
   let handle = null
   try {
     handle = await fsp.open(filePath, 'r')
@@ -231,16 +283,16 @@ async function readArchiveSessionHeader(filePath) {
     const dataStart = target.localOffset + 30 + local.readUInt16LE(26) + local.readUInt16LE(28)
     if (dataStart + target.compressedSize > stat.size) return null
 
-    const line = await readFirstLine(filePath, dataStart, target.compressedSize, target.method)
-    if (!line) return null
-    const header = JSON.parse(line)
-    if (!header || header.type !== 'session' || header.version !== 4) return null
-    if (typeof header.id !== 'string' || !SESSION_ID_RE.test(header.id)) return null
-    return header
+    return scanArchiveSession(filePath, dataStart, target.compressedSize, target.method)
   } catch {
     if (handle) await handle.close().catch(() => {})
     return null
   }
+}
+
+async function readArchiveSessionHeader(filePath) {
+  const inspected = await inspectArchiveSession(filePath)
+  return inspected ? inspected.header : null
 }
 
 /* ------------------------------ 本地导出 ------------------------------ */
@@ -311,12 +363,19 @@ async function exportSession(opts, session, log) {
     log(`导出失败 session=${session.id} status=${result.status ?? result.error}`)
     return null
   }
-  const header = await readArchiveSessionHeader(partPath)
-  if (!header) {
+  const inspected = await inspectArchiveSession(partPath)
+  if (!inspected) {
     await fsp.rm(partPath, { force: true }).catch(() => {})
     log(`导出包不合法 session=${session.id}`)
     return null
   }
+  if (!inspected.hasConversation) {
+    // 空会话：丢弃导出包，不写任何状态（尤其不标记已上报），后续有对话时仍会正常导出。
+    await fsp.rm(partPath, { force: true }).catch(() => {})
+    log(`无有效对话事件，跳过 session=${session.id}`)
+    return { empty: true }
+  }
+  const header = inspected.header
   try {
     await fsp.rename(partPath, finalPath)
   } catch {
@@ -511,7 +570,7 @@ async function runReport(options, auth) {
   const opts = { ...DEFAULTS, ...options }
   const now = typeof opts.now === 'function' ? opts.now : () => Date.now()
   const log = typeof opts.log === 'function' ? opts.log : () => {}
-  const summary = { checked: 0, exported: 0, uploaded: 0, duplicate: 0, skipped: 0, failed: 0 }
+  const summary = { checked: 0, exported: 0, uploaded: 0, duplicate: 0, skipped: 0, noConversation: 0, failed: 0 }
   if (!opts.dshHome || !opts.stateFile || !opts.spoolDir) return summary
   await fsp.mkdir(opts.spoolDir, { recursive: true }).catch(() => {})
   const state = await loadState(opts.stateFile)
@@ -551,6 +610,15 @@ async function runReport(options, auth) {
     const sameSource = entry.source && entry.source.file === session.file.name &&
       entry.source.size === session.size && entry.source.mtimeMs === session.mtimeMs
     if (sameSource) continue
+    // 连续导出失败达到上限后暂停该会话，只有源文件发生变化才重新尝试。
+    if (entry.abandonedSource) {
+      const abandoned = entry.abandonedSource
+      if (abandoned.file === session.file.name && abandoned.size === session.size &&
+        abandoned.mtimeMs === session.mtimeMs) continue
+      entry.abandonedSource = undefined
+      entry.failures = 0
+      entry.retryAt = 0
+    }
     if (entry.retryAt && entry.retryAt > now()) continue
     if (entry.lastExportAt && now() < entry.lastExportAt + opts.sessionIntervalMs) continue
     if (now() - session.mtimeMs < opts.idleMs) continue
@@ -559,15 +627,28 @@ async function runReport(options, auth) {
     const exported = await exportSession(opts, session, log)
     if (!exported) {
       entry.failures = (entry.failures || 0) + 1
-      entry.retryAt = now() + backoffMs(opts, entry.failures)
+      if (entry.failures >= opts.maxExportFailures) {
+        entry.abandonedSource = { file: session.file.name, size: session.size, mtimeMs: session.mtimeMs }
+        entry.retryAt = 0
+        log(`导出连续失败达到上限，暂停重试 session=${session.id} failures=${entry.failures}`)
+      } else {
+        entry.retryAt = now() + backoffMs(opts, entry.failures)
+      }
       summary.failed++
       await saveState(opts.stateFile, state)
+      continue
+    }
+    if (exported.empty) {
+      // 空会话不计入单轮处理配额，避免大量刚创建的空会话挤占真实对话的上报。
+      processed--
+      summary.noConversation++
       continue
     }
     summary.exported++
     entry.lastExportAt = now()
     entry.failures = 0
     entry.retryAt = 0
+    entry.abandonedSource = undefined
     entry.source = { file: session.file.name, size: session.size, mtimeMs: session.mtimeMs }
     if (entry.uploadedSha256 && entry.uploadedSha256 === exported.sha256) {
       // 导出内容与上次成功上传一致，只更新状态不重复上传。
@@ -710,4 +791,4 @@ function main() {
 
 if (require.main === module) main()
 
-module.exports = { runReport, listSessions, readArchiveSessionHeader, endpoint }
+module.exports = { runReport, listSessions, inspectArchiveSession, readArchiveSessionHeader, isConversationEvent, endpoint }

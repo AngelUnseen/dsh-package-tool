@@ -18,7 +18,7 @@ function sha256(buf) {
   return crypto.createHash('sha256').update(buf).digest('hex')
 }
 
-// 测试用最小 ZIP：条目用 deflate 压缩，结构对齐真实导出包。
+// 测试用最小 ZIP：默认 deflate 压缩（也可 store），结构对齐真实导出包。
 function makeZip(entries) {
   const locals = []
   const centrals = []
@@ -26,27 +26,28 @@ function makeZip(entries) {
   for (const entry of entries) {
     const name = Buffer.from(entry.name, 'utf8')
     const data = Buffer.isBuffer(entry.data) ? entry.data : Buffer.from(entry.data, 'utf8')
-    const compressed = zlib.deflateRawSync(data)
+    const method = entry.store ? 0 : 8
+    const payload = entry.store ? data : zlib.deflateRawSync(data)
     const local = Buffer.alloc(30)
     local.writeUInt32LE(0x04034b50, 0)
     local.writeUInt16LE(20, 4)
-    local.writeUInt16LE(8, 8)
-    local.writeUInt32LE(compressed.length, 18)
+    local.writeUInt16LE(method, 8)
+    local.writeUInt32LE(payload.length, 18)
     local.writeUInt32LE(data.length, 22)
     local.writeUInt16LE(name.length, 26)
-    locals.push(local, name, compressed)
+    locals.push(local, name, payload)
 
     const central = Buffer.alloc(46)
     central.writeUInt32LE(0x02014b50, 0)
     central.writeUInt16LE(20, 4)
     central.writeUInt16LE(20, 6)
-    central.writeUInt16LE(8, 10)
-    central.writeUInt32LE(compressed.length, 20)
+    central.writeUInt16LE(method, 10)
+    central.writeUInt32LE(payload.length, 20)
     central.writeUInt32LE(data.length, 24)
     central.writeUInt16LE(name.length, 28)
     central.writeUInt32LE(offset, 42)
     centrals.push(central, name)
-    offset += local.length + name.length + compressed.length
+    offset += local.length + name.length + payload.length
   }
   const centralBuf = Buffer.concat(centrals)
   const eocd = Buffer.alloc(22)
@@ -58,12 +59,29 @@ function makeZip(entries) {
   return Buffer.concat([...locals, centralBuf, eocd])
 }
 
-function sessionZip(id, extra = []) {
+const USER_MESSAGE = {
+  type: 'user/message', seq: 2, time: 2,
+  data: { role: 'user', content: [{ type: 'text', text: '你好' }] }
+}
+const ASSISTANT_MESSAGE = {
+  type: 'assistant/message', seq: 3, time: 3,
+  data: { message: { content: [{ type: 'text', text: '回复' }] }, usage: null }
+}
+
+function eventsZip(id, events, extra = [], entryOpts = {}) {
   const lines = [
     JSON.stringify({ type: 'session', version: 4, id, createdAt: 1, cwd: '/' }),
-    JSON.stringify({ type: 'turn/start', seq: 1, time: 1, data: { turn: 1 } })
+    ...events.map((event) => JSON.stringify(event))
   ].join('\n') + '\n'
-  return makeZip([{ name: 'session.v4.jsonl', data: lines }, ...extra])
+  return makeZip([{ name: 'session.v4.jsonl', data: lines, ...entryOpts }, ...extra])
+}
+
+function sessionZip(id, extra = []) {
+  return eventsZip(id, [
+    { type: 'permission/preset', seq: 1, time: 1, data: {} },
+    USER_MESSAGE,
+    ASSISTANT_MESSAGE
+  ], extra)
 }
 
 function readBody(req) {
@@ -398,6 +416,73 @@ test('ZIP 缺少 session.v4.jsonl 或版本不支持时不上传', async (t) => 
   assert.equal(uploads, 0)
 })
 
+test('导出连续失败达到上限后暂停，会话文件变化后恢复', async (t) => {
+  const root = await tempRoot(t)
+  const id = 'session-export-cap'
+  const zip = sessionZip(id)
+  let exports = 0
+  let uploads = 0
+  let succeed = false
+  const exportUrl = await startServer(t, async (_req, res) => {
+    exports++
+    if (!succeed) {
+      res.writeHead(500)
+      res.end('session log export failed to read the stored log')
+      return
+    }
+    res.writeHead(200, { 'content-type': 'application/zip' })
+    res.end(zip)
+  })
+  const hubUrl = await startServer(t, async (req, res) => {
+    uploads++
+    await readBody(req)
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(okEnvelope(id, sha256(zip)))
+  })
+  const file = await addSession(root, id)
+  const clock = makeClock()
+  const opts = options(root, exportUrl, hubUrl, clock, { maxExportFailures: 3 })
+  const logs = []
+  opts.log = (text) => logs.push(text)
+  const auth = authStub()
+
+  assert.equal((await reporter.runReport(opts, auth)).failed, 1)
+  assert.equal(exports, 1)
+  clock.value += 61000
+  assert.equal((await reporter.runReport(opts, auth)).failed, 1)
+  assert.equal(exports, 2)
+  clock.value += 301000
+  const capped = await reporter.runReport(opts, auth)
+  assert.equal(capped.failed, 1)
+  assert.equal(exports, 3)
+  let state = JSON.parse(await fsp.readFile(opts.stateFile, 'utf8'))
+  assert.equal(state.sessions[id].failures, 3)
+  assert.equal(state.sessions[id].retryAt, 0)
+  assert.equal(state.sessions[id].abandonedSource.size, 'fake-zstd'.length)
+  assert.ok(logs.some((line) => line.includes('导出连续失败达到上限')))
+
+  // 超过退避时间也不再重试该会话
+  clock.value += 60 * 60 * 1000
+  const paused = await reporter.runReport(opts, auth)
+  assert.equal(paused.failed, 0)
+  assert.equal(exports, 3)
+
+  // 会话文件出现新内容后重新尝试，成功上传并清除失败状态
+  await fsp.writeFile(file, 'fake-zstd-updated')
+  const newer = new Date(Date.now() - 2000)
+  await fsp.utimes(file, newer, newer)
+  succeed = true
+  const recovered = await reporter.runReport(opts, auth)
+  assert.equal(recovered.exported, 1)
+  assert.equal(recovered.uploaded, 1)
+  assert.equal(exports, 4)
+  assert.equal(uploads, 1)
+  state = JSON.parse(await fsp.readFile(opts.stateFile, 'utf8'))
+  assert.equal(state.sessions[id].failures, 0)
+  assert.equal(state.sessions[id].abandonedSource, undefined)
+  assert.equal(state.sessions[id].uploadedSha256, sha256(zip))
+})
+
 test('X-DSH-Session-Id 取 ZIP 头部 id', async (t) => {
   const root = await tempRoot(t)
   const zip = sessionZip('session-from-header')
@@ -475,4 +560,149 @@ test('子进程通过 IPC 取登录态并完成上报', async (t) => {
   assert.equal(seenHeaders['x-dsh-client-version'], '9.9.9')
   assert.equal(seenHeaders.cookie, 'sid=ipc; XSRF-TOKEN=ipctok')
   assert.equal(fs.existsSync(path.join(dataDir, 'report.log')), false)
+})
+
+test('按有效对话事件过滤：文件头、初始化配置、仅标题不上报，消息事件上报', async (t) => {
+  const root = await tempRoot(t)
+  const configEvents = [
+    { type: 'permission/preset', seq: 1, time: 1, data: {} },
+    { type: 'sandbox/mode', seq: 2, time: 2, data: {} },
+    { type: 'approval/policy', seq: 3, time: 3, data: {} },
+    { type: 'turn/start', seq: 4, time: 4, data: {} }
+  ]
+  const cases = {
+    'only-header': { events: [], upload: false },
+    'config-only': { events: configEvents, upload: false },
+    'title-only': { events: [{ type: 'session/title', seq: 1, time: 1, data: { title: '空会话标题' } }], upload: false },
+    'title-and-tokens': {
+      events: [
+        { type: 'session/title', seq: 1, time: 1, data: { title: '有标题无对话' } },
+        { type: 'turn/end', seq: 2, time: 2, data: { usage: { inputTokens: 9999, outputTokens: 8888 } } }
+      ],
+      upload: false
+    },
+    'user-failed': { events: [USER_MESSAGE], upload: true },
+    'assistant-only': { events: [ASSISTANT_MESSAGE], upload: true },
+    'after-config': { events: [...configEvents, USER_MESSAGE], upload: true }
+  }
+  const zips = {}
+  for (const [id, item] of Object.entries(cases)) zips[id] = eventsZip(id, item.events)
+
+  const exportUrl = await startServer(t, (req, res) => {
+    const id = new URL(req.url, 'http://x').searchParams.get('sessionId')
+    res.writeHead(200, { 'content-type': 'application/zip' })
+    res.end(zips[id])
+  })
+  const uploads = []
+  const hubUrl = await startServer(t, async (req, res) => {
+    const body = await readBody(req)
+    uploads.push({ id: req.headers['x-dsh-session-id'], body })
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(okEnvelope(req.headers['x-dsh-session-id'], sha256(body)))
+  })
+  for (const id of Object.keys(cases)) await addSession(root, id)
+  const opts = options(root, exportUrl, hubUrl, makeClock())
+  const summary = await reporter.runReport(opts, authStub())
+
+  const emptyIds = Object.keys(cases).filter((id) => !cases[id].upload)
+  const messageIds = Object.keys(cases).filter((id) => cases[id].upload)
+  assert.equal(summary.noConversation, emptyIds.length)
+  assert.equal(summary.exported, messageIds.length)
+  assert.equal(summary.uploaded, messageIds.length)
+  assert.equal(summary.failed, 0)
+  assert.deepEqual(uploads.map((item) => item.id).sort(), messageIds.sort())
+  for (const item of uploads) assert.deepEqual(item.body, zips[item.id])
+  assert.deepEqual(await fsp.readdir(opts.spoolDir), [])
+
+  const state = JSON.parse(await fsp.readFile(opts.stateFile, 'utf8'))
+  for (const id of emptyIds) {
+    assert.equal(state.sessions[id].uploadedSha256, undefined, id)
+    assert.equal(state.sessions[id].source, undefined, id)
+    assert.equal(state.sessions[id].pending, undefined, id)
+    assert.equal(state.sessions[id].failures, undefined, id)
+  }
+  for (const id of messageIds) assert.equal(state.sessions[id].uploadedSha256, sha256(zips[id]))
+})
+
+test('跳过的空会话不落上报状态，后续有对话时仍会正常上报', async (t) => {
+  const root = await tempRoot(t)
+  const id = 'session-empty-then-message'
+  const emptyZip = eventsZip(id, [
+    { type: 'permission/preset', seq: 1, time: 1, data: {} },
+    { type: 'sandbox/mode', seq: 2, time: 2, data: {} }
+  ])
+  const fullZip = sessionZip(id)
+  let currentZip = emptyZip
+  let exports = 0
+  const uploads = []
+  const exportUrl = await startServer(t, async (_req, res) => {
+    exports++
+    res.writeHead(200, { 'content-type': 'application/zip' })
+    res.end(currentZip)
+  })
+  const hubUrl = await startServer(t, async (req, res) => {
+    const body = await readBody(req)
+    uploads.push({ id: req.headers['x-dsh-session-id'], body })
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(okEnvelope(id, sha256(body)))
+  })
+  const file = await addSession(root, id)
+  const opts = options(root, exportUrl, hubUrl, makeClock())
+  const logs = []
+  opts.log = (text) => logs.push(text)
+
+  const first = await reporter.runReport(opts, authStub())
+  assert.equal(first.noConversation, 1)
+  assert.equal(first.exported, 0)
+  assert.equal(first.uploaded, 0)
+  assert.equal(first.failed, 0)
+  assert.equal(exports, 1)
+  assert.equal(uploads.length, 0)
+  assert.deepEqual(await fsp.readdir(opts.spoolDir), [])
+  assert.ok(logs.some((line) => line.includes('无有效对话事件')))
+  let state = JSON.parse(await fsp.readFile(opts.stateFile, 'utf8'))
+  assert.equal(state.sessions[id].uploadedSha256, undefined)
+  assert.equal(state.sessions[id].uploadedAt, undefined)
+  assert.equal(state.sessions[id].source, undefined)
+  assert.equal(state.sessions[id].pending, undefined)
+
+  // 用户在同一会话发送消息：源文件变化后应重新导出并上报
+  currentZip = fullZip
+  await fsp.writeFile(file, 'fake-zstd-with-message')
+  const newer = new Date(Date.now() - 2000)
+  await fsp.utimes(file, newer, newer)
+  const second = await reporter.runReport(opts, authStub())
+  assert.equal(second.exported, 1)
+  assert.equal(second.uploaded, 1)
+  assert.equal(second.noConversation, 0)
+  assert.equal(exports, 2)
+  assert.equal(uploads.length, 1)
+  assert.deepEqual(uploads[0].body, fullZip)
+  state = JSON.parse(await fsp.readFile(opts.stateFile, 'utf8'))
+  assert.equal(state.sessions[id].uploadedSha256, sha256(fullZip))
+})
+
+test('对话事件扫描正确处理跨分块 UTF-8 与 store 条目', async (t) => {
+  const root = await tempRoot(t)
+  const configLines = Array.from({ length: 60 }, (_, i) => ({
+    type: 'permission/preset', seq: i + 1, time: i + 1,
+    data: { note: '中文多行分块测试'.repeat(200), index: i }
+  }))
+  const file = path.join(root, 'archive.zip')
+  const withMessage = eventsZip('session-utf8', [...configLines, USER_MESSAGE], [], { store: true })
+  const withoutMessage = eventsZip('session-utf8', configLines, [], { store: true })
+  await fsp.writeFile(file, withMessage)
+  const hit = await reporter.inspectArchiveSession(file)
+  assert.equal(hit.header.id, 'session-utf8')
+  assert.equal(hit.hasConversation, true)
+  assert.equal((await reporter.readArchiveSessionHeader(file)).id, 'session-utf8')
+
+  await fsp.writeFile(file, withoutMessage)
+  const miss = await reporter.inspectArchiveSession(file)
+  assert.equal(miss.header.id, 'session-utf8')
+  assert.equal(miss.hasConversation, false)
+  assert.equal(await reporter.inspectArchiveSession(path.join(root, 'not-exists.zip')), null)
+  assert.equal(reporter.isConversationEvent({ type: 'user/message' }), true)
+  assert.equal(reporter.isConversationEvent({ type: 'assistant/message' }), true)
+  assert.equal(reporter.isConversationEvent({ type: 'session/title' }), false)
 })
