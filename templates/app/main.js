@@ -6,7 +6,7 @@ const fs = require('node:fs')
 const packagedResources = process.resourcesPath
 const config = require('./app-config.json')
 const { migrateDataDir } = require('./data-dir.cjs')
-const { choosePort, MAX_WEB_RESTARTS, WEB_RESTART_DELAYS } = require('./web-supervisor.cjs')
+const { choosePort, MAX_WEB_RESTARTS, WEB_RESTART_DELAYS, WEB_STABLE_MS } = require('./web-supervisor.cjs')
 // 旧版数据目录为 dsh-offline，升级后整体迁到 DeepSeek Harness；迁移失败时暂用旧目录，下次启动重试。
 const dataMigration = migrateDataDir(app.getPath('appData'), config.profile)
 const dataDir = dataMigration.dir
@@ -117,6 +117,7 @@ const passwordStore = require('./password-store.cjs')({
 })
 let webChild = null
 let webReady = false
+let webReadySince = 0
 let webRestarts = 0
 let recoveringWeb = false
 let stopping = false
@@ -179,7 +180,8 @@ function startWeb() {
   child.stderr?.on('data', (chunk) => log(chunk))
   child.on('error', error => { webError = error.message })
   child.on('close', code => {
-    if (webChild === child) webChild = null
+    if (webChild !== child) return
+    webChild = null
     if (!stopping) handleWebExit(code)
   })
 }
@@ -515,16 +517,20 @@ async function bootWeb() {
   webError = ''
   await prepareProfile()
   if (stopping) return
-  startWeb()
-  await waitForWeb()
-  if (stopping || webError) return
-  if (workspace && !workspace.isDestroyed()) await navigate(workspace, workspaceUrl, '本地工作台')
-  log('本地工作台预热完成（端口 ' + port + '）')
-}
-
-async function prewarm() {
-  await bootWeb()
+  try {
+    startWeb()
+    await waitForWeb()
+    if (stopping) return
+    if (workspace && !workspace.isDestroyed()) await navigate(workspace, workspaceUrl, '本地工作台')
+    if (stopping) return
+    if (!webChild || webError) throw new Error(webError || 'DSH 本地服务已退出')
+  } catch (error) {
+    if (webChild && !stopping) await stopFailedWeb(webChild)
+    throw error
+  }
+  webReadySince = performance.now()
   webReady = true
+  log('本地工作台预热完成（端口 ' + port + '）')
 }
 
 function fatal(message) {
@@ -542,9 +548,11 @@ function handleWebExit(code) {
   const reason = webError || 'DSH 本地服务已退出，代码 ' + code
   webError = reason
   log(reason)
-  // 恢复流程自身拉起的子进程退出由 recoverWeb 的 waitForWeb 捕获，避免重复触发恢复。
-  if (recoveringWeb) return
-  if (!webReady || webRestarts >= MAX_WEB_RESTARTS) {
+  // 启动期间的退出由 bootWeb 处理。短暂启动成功不能重置连续失败次数。
+  if (!webReady) return
+  webReady = false
+  if (performance.now() - webReadySince >= WEB_STABLE_MS) webRestarts = 0
+  if (webRestarts >= MAX_WEB_RESTARTS) {
     fatal(reason)
     return
   }
@@ -556,8 +564,9 @@ async function recoverWeb(reason, immediate = false) {
   recoveringWeb = true
   try {
     if (!allowed && gate && !background) showStatus('正在恢复本地服务…').catch(log)
-    for (let attempt = 1; attempt <= MAX_WEB_RESTARTS && !stopping; attempt++) {
-      webRestarts = attempt
+    if (immediate) webRestarts = 0
+    while (webRestarts < MAX_WEB_RESTARTS && !stopping) {
+      const attempt = ++webRestarts
       const wait = immediate && attempt === 1 ? 0 : WEB_RESTART_DELAYS[attempt - 1]
       if (wait) {
         log('本地服务异常退出，' + (wait / 1000) + ' 秒后尝试恢复（' + attempt + '/' + MAX_WEB_RESTARTS + '）')
@@ -571,20 +580,20 @@ async function recoverWeb(reason, immediate = false) {
       } catch (error) {
         webError = error.message
         log('本地服务恢复失败：' + error.message)
+        if (webChild) break
         continue
       }
       if (stopping || !webChild || webError) continue
-      webReady = true
       webError = ''
       log('本地服务已恢复（端口 ' + port + '）')
       if (allowed) {
         if (!background) restore()
-      } else if (gate && !background) {
-        showStatus('正在准备工作台…').catch(log)
+      } else if (gate) {
+        authorize().catch(log)
       }
       return
     }
-    if (!stopping) fatal(reason)
+    if (!stopping) fatal(webError || reason)
   } finally {
     recoveringWeb = false
   }
@@ -750,6 +759,22 @@ function setupLoginIpc() {
   })
 }
 
+// 等待旧进程真正关闭后才能重新启动，避免重复服务或旧 close 事件干扰新进程。
+function stopFailedWeb(child) {
+  return new Promise((resolve, reject) => {
+    const onClose = () => {
+      clearTimeout(timer)
+      resolve()
+    }
+    const timer = setTimeout(() => {
+      child.off('close', onClose)
+      reject(new Error('旧的本地服务未能退出，请退出托盘应用后重新启动'))
+    }, 10000)
+    child.once('close', onClose)
+    killWeb()
+  })
+}
+
 function killWeb() {
   if (!webChild || !webChild.pid) return
   if (process.platform === 'win32') {
@@ -762,7 +787,6 @@ function killWeb() {
       log(`终止 dsh web 失败：${error.message}`)
     }
   }
-  webChild = null
 }
 
 function restore() {
@@ -1300,7 +1324,7 @@ if (process.platform === 'win32' && process.argv.includes('--install-plugins')) 
     setupTray()
     setupLoginIpc()
     setupAboutIpc()
-    warmup = prewarm().catch(error => fatal(error.message))
+    warmup = bootWeb().catch(error => fatal(error.message))
     authorize().catch(log)
   }).catch(error => {
     log(error.message)

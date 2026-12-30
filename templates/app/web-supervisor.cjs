@@ -4,8 +4,9 @@
 const netCore = require('node:net')
 
 const MAX_PORT_TRIES = 20
-const MAX_WEB_RESTARTS = 3
-const WEB_RESTART_DELAYS = [1000, 3000, 8000]
+const WEB_RESTART_DELAYS = [5000, 15000, 30000]
+const MAX_WEB_RESTARTS = WEB_RESTART_DELAYS.length
+const WEB_STABLE_MS = 5 * 60 * 1000
 
 // 探测单个端口是否可用；探针关闭后才返回，避免紧接着启动的子进程撞上监听冲突。
 function probePort(port, host, createServer = netCore.createServer) {
@@ -42,4 +43,4 @@ async function choosePort({ basePort, host, maxTries = MAX_PORT_TRIES, createSer
     (lastError?.code ? '（' + lastError.code + '）' : ''))
 }
 
-module.exports = { MAX_PORT_TRIES, MAX_WEB_RESTARTS, WEB_RESTART_DELAYS, probePort, choosePort }
+module.exports = { MAX_PORT_TRIES, MAX_WEB_RESTARTS, WEB_RESTART_DELAYS, WEB_STABLE_MS, probePort, choosePort }
