@@ -95,3 +95,26 @@ test('文件写入量按阶段更新，保存后不再显示压缩进度', () =>
   assert.match(events[1].message, /88 MB/)
   assert.match(events[3].message, /12 MB/)
 })
+
+test('独立 DSH 归档保留原生模块，业务文件只进入 app.asar', async t => {
+  const set = await fixture(t)
+  const src = path.join(set.src, 'resources/node_modules')
+  const dest = path.join(set.src, 'output')
+  await fs.mkdir(src, { recursive: true })
+  const files = [path.join(src, 'native.node'), path.join(src, 'stable.js')]
+  const metadata = new Map()
+  for (const file of files) {
+    await fs.writeFile(file, 'stable-only')
+    metadata.set(file, await fs.stat(file))
+  }
+  const packer = new AsarPackager(set.src, dest, { smartUnpack: false }, file => file.endsWith('.node'))
+  await withAsarPrefetch(set.src, quiet, quiet, () => packer.pack([
+    { ...set, destination: path.join(dest, 'app') },
+    { src, files, metadata, destination: path.join(dest, 'app/dsh/node_modules') }
+  ], { info: { cancellationToken: { cancelled: false } } }), true)
+  const stable = await fs.readFile(path.join(dest, 'dsh.asar'))
+  assert.ok(stable.includes('stable-only'))
+  assert.ok(!stable.includes('中文.js'))
+  assert.ok(!(await fs.readFile(path.join(dest, 'app.asar'))).includes('stable-only'))
+  assert.equal(await fs.readFile(path.join(dest, 'dsh.asar.unpacked/dsh/node_modules/native.node'), 'utf8'), 'stable-only')
+})

@@ -18,12 +18,15 @@ async function info(file: string) {
 }
 
 // cache-v1 文件名只有摘要。读取文件头即可区分安装包、未压缩 tar 和下载包。
-async function classify(file: string): Promise<keyof typeof limits> {
+async function classify(file: string): Promise<keyof typeof limits | 'base'> {
   const handle = await open(file, 'r')
   try {
     const buf = Buffer.alloc(512)
     await handle.read(buf)
     const header = buf.toString('latin1')
+    if (header.startsWith('{"format":"dsh-base-1","layer":"shell",')) return 'shell'
+    if (header.startsWith('{"format":"dsh-base-1","layer":"runtime",')) return 'runtime'
+    if (header.startsWith('{"format":"dsh-base-1",')) return 'base'
     if (header.startsWith('MZ') || header.startsWith('!<arch>\n')) return 'installer'
     if (header.startsWith('node_modules/')) return 'deps'
     if (header.slice(257, 262) === 'ustar') return 'app'
@@ -33,7 +36,7 @@ async function classify(file: string): Promise<keyof typeof limits> {
   }
 }
 
-// 仅识别 cache-v1 的普通文件对，忽略临时文件、目录、链接和正式产物。
+// 仅识别 cache-v1 的普通文件对及基础资源清单对应的目录。
 async function* cacheFiles(root: string) {
   const directory = await info(root)
   if (directory?.isSymbolicLink()) throw new Error('不支持清理链接目录')
@@ -45,14 +48,18 @@ async function* cacheFiles(root: string) {
     if (!match || !names.has(match[1] + '.sha256')) continue
     const data = join(root, name)
     const meta = join(root, match[1] + '.sha256')
-    yield { data, meta, hash: match[2], kind: await classify(data) }
+    const format = await classify(data)
+    const kind = format === 'base' ? 'app' : format
+    const folder = ['base', 'shell', 'runtime'].includes(format) && (await info(data + '.base'))?.isDirectory() ? data + '.base' : undefined
+    yield { data, meta, hash: match[2], kind, folder }
   }
 }
 
-const limits = { app: 1, deps: 1, installer: 2, materials: Infinity }
+const limits = { shell: 1, runtime: 1, app: 1, deps: 1, installer: 2, materials: Infinity }
 const cacheBudget = 5 * 1024 ** 3
 
 interface Entry {
+  folder?: string
   data: string
   meta: string
   kind: keyof typeof limits
@@ -74,9 +81,11 @@ export async function planEviction(root = cacheRoot(), budget = cacheBudget) {
     const stale = current !== file.hash
     // 同一键重新发布后可能留有旧数据。仅在当前数据仍存在时回收旧副本。
     if (stale && !(await info(file.meta.replace(/sha256$/, current)))?.isFile()) continue
-    entries.push({ ...file, current, stale, used: meta.mtimeMs, bytes: data.size + (stale ? 0 : meta.size) })
+    if (file.kind === 'materials') continue
+    const bytes = data.size + (stale ? 0 : meta.size) + (file.folder ? await sizeOf(file.folder) : 0)
+    entries.push({ ...file, current, stale, used: meta.mtimeMs, bytes })
   }
-  const counts = { app: 0, deps: 0, installer: 0, materials: 0 }
+  const counts = { shell: 0, runtime: 0, app: 0, deps: 0, installer: 0, materials: 0 }
   const remove: Entry[] = []
   const keep: Entry[] = []
   let bytes = 0
@@ -149,6 +158,10 @@ export async function pruneCache(log: (message: string) => void, root = cacheRoo
         if (!meta?.isFile() || meta.mtimeMs !== entry.used ||
           await readFile(entry.meta, 'utf8') !== entry.current) continue
         if (relative(entry.data, await realpath(entry.data)) || relative(entry.meta, await realpath(entry.meta))) continue
+        if (entry.folder) {
+          if (relative(entry.folder, await realpath(entry.folder))) continue
+          await rm(entry.folder, { recursive: true })
+        }
         await rm(entry.data)
         if (!entry.stale) await rm(entry.meta)
         freed += entry.bytes
@@ -184,10 +197,12 @@ export async function inventory(selected: string[], docker = false, root = cache
   const prefix = docker ? 'docker:' : 'local:'
   const groups = new Map<string, string[]>()
   const labels: Record<string, string> = {
-    materials: '运行时与 DSH 下载包', deps: 'DSH 依赖', app: '预构建应用', installer: '最终安装包'
+    shell: 'Electron 基础文件', runtime: '已构建运行时',
+    materials: '运行时与 DSH 下载包', deps: 'DSH 依赖', app: 'DSH 基础资源与旧预构建应用', installer: '最终安装包'
   }
-  for await (const { data, meta, kind } of cacheFiles(root)) {
+  for await (const { data, meta, kind, folder } of cacheFiles(root)) {
     if (!groups.has(kind)) groups.set(kind, [])
+    if (folder) groups.get(kind)!.push(folder)
     groups.get(kind)!.push(data, meta)
   }
   // 只列出当前打包版本实际使用的工具，不清空用户的共享 npm 或 Electron 目录。
@@ -215,7 +230,7 @@ export async function inventory(selected: string[], docker = false, root = cache
         if (selected.includes(id) && await info(file)) {
           // 不跨符号链接或 Windows 目录联接清理共享工具。
           if (relative(file, await realpath(file)) !== '') throw new Error('缓存路径已重定向')
-          await rm(file, { force: true, recursive: key === 'tools' || key === 'npm' })
+          await rm(file, { force: true, recursive: (['app', 'shell', 'runtime'].includes(key) && file.endsWith('.base')) || key === 'tools' || key === 'npm' })
         }
         bytes += await sizeOf(file)
       } catch {
@@ -223,7 +238,7 @@ export async function inventory(selected: string[], docker = false, root = cache
         bytes += await sizeOf(file).catch(() => 0)
       }
     }
-    if (bytes || key !== 'app' || process.platform === 'win32') report.items.push({ id, label, bytes })
+    report.items.push({ id, label, bytes })
   }
   return report
 }

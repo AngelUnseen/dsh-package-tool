@@ -234,6 +234,7 @@ Section "Install"
   SetDetailsPrint none
   SetCompress off
   File /oname=$PLUGINSDIR\app.7z "${APP_64}"
+  !include "${PROJECT_DIR}\base.nsh"
   SetCompress auto
   ClearErrors
   SetOutPath "$INSTDIR"
@@ -252,6 +253,13 @@ Section "Install"
   ClearErrors
   Nsis7z::Extract "$PLUGINSDIR\app.7z"
   IfErrors fail
+  Nsis7z::Extract "$PLUGINSDIR\shell.7z"
+  IfErrors fail
+  Nsis7z::Extract "$PLUGINSDIR\runtime.7z"
+  IfErrors fail
+  Nsis7z::Extract "$PLUGINSDIR\base.7z"
+  IfErrors fail
+  IfFileExists "$INSTDIR\resources\dsh.asar" 0 fail
   IfFileExists "$INSTDIR\${EXE}" 0 fail
   IfFileExists "$INSTDIR\resources\runtime\primary-runtime\runtime.json" 0 fail
   IfFileExists "$INSTDIR\resources\app.asar" 0 fail

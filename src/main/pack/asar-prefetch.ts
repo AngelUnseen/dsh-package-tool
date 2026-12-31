@@ -1,16 +1,21 @@
 import { createRequire } from 'node:module'
 import { readFile } from 'node:fs/promises'
 import type { Stats } from 'node:fs'
-import { resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import type { LogFn } from './materials'
 
 interface FileSet {
+  src: string
   files: string[]
   metadata: Map<string, Stats>
   transformedFiles?: Map<number, string | Buffer>
 }
 
 interface Archive {
+  destination: string
+  outFile: string
+  unpackedDest: string
+  options: unknown
   src: string
   unpackPattern?: (file: string, stat: Stats) => boolean
   pack(sets: FileSet[], packager: unknown): Promise<void>
@@ -66,11 +71,11 @@ export async function prefetchSmallFiles(sets: FileSet[], unpack: Archive['unpac
   return prepared
 }
 
-// 只在独立 Windows 构建进程、已验证的版本和本次 staging 目录内启用。
-// 升级 builder 时先退回原流程，待逐字节对比通过再适配。
-export async function withAsarPrefetch<T>(dir: string, log: LogFn, phase: LogFn, work: () => Promise<T>) {
+// 仅修改独立构建进程中当前 staging 的文件集。拆包依赖 24.13.3 的内部接口。
+export async function withAsarPrefetch<T>(dir: string, log: LogFn, phase: LogFn, work: () => Promise<T>, split = false) {
   const load = createRequire(require.resolve('electron-builder'))
   if (load('app-builder-lib/package.json').version !== '24.13.3') {
+    if (split) throw new Error('独立依赖归档要求 electron-builder 24.13.3')
     log('当前打包器版本使用默认归档流程')
     return work()
   }
@@ -88,7 +93,16 @@ export async function withAsarPrefetch<T>(dir: string, log: LogFn, phase: LogFn,
     })
     log('正在校验并写入应用归档…')
     phase('archive')
-    await original.call(this, prepared, packager)
+    if (!split) return original.call(this, prepared, packager)
+    const isDependency = (set: FileSet) => resolve(set.src) === resolve(dir, 'resources/node_modules')
+    const deps = prepared.filter(isDependency)
+    if (!deps.length) throw new Error('未找到独立 DSH 依赖文件集')
+    const Packer = load('app-builder-lib/out/asar/asarUtil').AsarPackager
+    const stable: Archive = new Packer(this.src, this.destination, this.options, this.unpackPattern)
+    stable.outFile = join(this.destination, 'dsh.asar')
+    stable.unpackedDest = stable.outFile + '.unpacked'
+    await original.call(stable, deps, packager)
+    await original.call(this, prepared.filter(set => !isDependency(set)), packager)
   }
   try {
     return await work()

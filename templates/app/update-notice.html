@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>发现新版本</title>
+  <style>
+    /* 与工作台一致的轻量设计变量：克制的边框、弱阴影与统一圆角。 */
+    :root {
+      color-scheme: light dark;
+      --surface: oklch(100% 0 0);
+      --ink: oklch(25% 0.025 255);
+      --ink-2: oklch(44% 0.018 255);
+      --ink-3: oklch(53% 0.014 255);
+      --line: oklch(91% 0.010 250);
+      --brand: oklch(32% 0.035 255);
+      --brand-hover: oklch(27% 0.035 255);
+      --brand-soft: oklch(96% 0.012 255);
+      --shadow: 0 6px 20px oklch(35% 0.03 255 / 0.10), 0 1px 3px oklch(35% 0.03 255 / 0.06);
+      --radius-lg: 14px;
+      --radius: 10px;
+      --radius-sm: 7px;
+      --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    /* 卡片铺满覆盖层，不留下会拦截工作台点击的透明边距。 */
+    html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; }
+    body { font: 13px/1.5 var(--font); color: var(--ink); -webkit-font-smoothing: antialiased; }
+    .card {
+      width: 100%; height: 100%; padding: 14px 16px;
+      display: flex; flex-direction: column; gap: 6px;
+      border: 1px solid var(--line); border-radius: var(--radius-lg);
+      background: var(--surface); box-shadow: var(--shadow);
+    }
+    header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    h1 {
+      margin: 0; font-size: 14px; font-weight: 650; line-height: 20px; letter-spacing: -.01em;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums;
+    }
+    .close {
+      flex: none; display: grid; place-items: center; width: 24px; height: 24px; padding: 0;
+      border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--ink-3); cursor: pointer;
+    }
+    .close svg { display: block; width: 12px; height: 12px; }
+    p { margin: 0; font-size: 12.5px; line-height: 19px; color: var(--ink-2); }
+    #actions { display: flex; gap: 8px; margin-top: auto; }
+    button.action {
+      flex: 1; height: 30px; padding: 0 10px; border: 0; border-radius: var(--radius);
+      font: inherit; font-size: 12.5px; font-weight: 550; cursor: pointer;
+    }
+    #later { background: var(--brand-soft); color: var(--ink-2); }
+    #install { background: var(--brand); color: #fff; }
+    button:focus-visible { outline: 2px solid oklch(65% 0.12 256); outline-offset: 2px; }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --surface: #232324;
+        --ink: #f9fafb;
+        --ink-2: #d8dade;
+        --ink-3: #adb1bb;
+        --line: #48494e;
+        --brand: oklch(55% 0.090 255);
+        --brand-hover: oklch(49% 0.090 255);
+        --brand-soft: #393d45;
+        --shadow: 0 6px 20px rgba(0, 0, 0, 0.36), 0 1px 3px rgba(0, 0, 0, 0.28);
+      }
+      #later { color: var(--ink); }
+      button:focus-visible { outline-color: rgb(122, 170, 255); }
+    }
+    @media (hover: hover) {
+      .close:hover { background: #80808018; color: var(--ink); }
+      #later:hover { background: var(--line); }
+      #install:hover { background: var(--brand-hover); }
+    }
+  </style>
+</head>
+<body>
+  <section class="card" role="status" aria-live="polite" aria-labelledby="title">
+    <header>
+      <h1 id="title">发现新版本 v<span id="version"></span></h1>
+      <button id="close" class="close" type="button" aria-label="关闭">
+        <svg viewBox="0 0 14 14" fill="none" aria-hidden="true">
+          <path d="M12.3522 11.5473L11.5473 12.3522L1.64785 2.45266L2.45267 1.64784L12.3522 11.5473Z" fill="currentColor"/>
+          <path d="M11.5473 1.64785L12.3522 2.45267L2.45267 12.3522L1.64785 11.5473L11.5473 1.64785Z" fill="currentColor"/>
+        </svg>
+      </button>
+    </header>
+    <p>更新完成后将自动重启应用，请先保存工作</p>
+    <div id="actions">
+      <button id="later" class="action" type="button">稍后提醒</button>
+      <button id="install" class="action" type="button">立即更新</button>
+    </div>
+  </section>
+  <script>
+    // 仅从查询参数取版本文本，用 textContent 展示；下载参数始终留在主进程。
+    document.getElementById('version').textContent =
+      (new URLSearchParams(location.search).get('version') || '').replace(/^v/i, '')
+    document.getElementById('close').addEventListener('click', () => window.noticeApi.action('later'))
+    document.getElementById('later').addEventListener('click', () => window.noticeApi.action('later'))
+    document.getElementById('install').addEventListener('click', () => window.noticeApi.action('install'))
+  </script>
+</body>
+</html>

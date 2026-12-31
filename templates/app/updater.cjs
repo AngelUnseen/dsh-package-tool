@@ -16,8 +16,12 @@ const MAX_REDIRECTS = 8
 const IDLE_TIMEOUT = 30 * 1000
 const SHA256_RE = /^[0-9a-fA-F]{64}$/
 
-function openGet(urlString, redirects = MAX_REDIRECTS, checkOrigin) {
+function openGet(urlString, redirects = MAX_REDIRECTS, checkOrigin, signal) {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason || new Error('请求已中止'))
+      return
+    }
     let parsed
     try {
       parsed = new URL(urlString)
@@ -29,13 +33,17 @@ function openGet(urlString, redirects = MAX_REDIRECTS, checkOrigin) {
       reject(new Error('不支持的更新地址协议'))
       return
     }
-    const request = (parsed.protocol === 'https:' ? https : http).request(parsed, { method: 'GET' })
+    const request = (parsed.protocol === 'https:' ? https : http).request(parsed, { method: 'GET', signal })
+    const onAbort = () => request.destroy(signal.reason || new Error('请求已中止'))
+    signal?.addEventListener('abort', onAbort, { once: true })
+    const release = () => signal?.removeEventListener('abort', onAbort)
     request.setTimeout(IDLE_TIMEOUT, () => request.destroy(Object.assign(new Error('请求超时'), { code: 'ETIMEDOUT' })))
-    request.on('error', reject)
+    request.on('error', error => { release(); reject(error) })
     request.on('response', (response) => {
       const status = response.statusCode || 0
       if (status >= 300 && status < 400 && response.headers.location) {
         response.resume()
+        release()
         if (redirects <= 0) {
           reject(new Error('重定向次数过多'))
           return
@@ -51,61 +59,86 @@ function openGet(urlString, redirects = MAX_REDIRECTS, checkOrigin) {
           reject(new Error('方德更新检查不允许跨源跳转'))
           return
         }
-        openGet(next, redirects - 1, checkOrigin).then(resolve, reject)
+        openGet(next, redirects - 1, checkOrigin, signal).then(resolve, reject)
         return
       }
       if (status !== 200) {
         response.resume()
+        release()
         reject(new Error('HTTP ' + status))
         return
       }
+      // 响应体读取期间被中止时同步中断，避免慢响应拖住连接。
+      if (signal) {
+        const abortBody = () => response.destroy(signal.reason || new Error('请求已中止'))
+        const done = () => signal.removeEventListener('abort', abortBody)
+        signal.addEventListener('abort', abortBody, { once: true })
+        response.once('end', done)
+        response.once('close', done)
+      }
+      release()
       resolve(response)
     })
     request.end()
   })
 }
 
-async function checkUpdate({ baseUrl, platform, currentVersion }) {
-  const platformId = PLATFORM_IDS[platform] || platform
-  if (!platformId) throw new Error('缺少平台标识')
-  const url = new URL(CHECK_PATH, String(baseUrl).replace(/\/+$/, '') + '/')
-  url.searchParams.set('platformId', platformId)
-  url.searchParams.set('currentVersion', String(currentVersion || ''))
-  const response = await openGet(url.href, MAX_REDIRECTS, platformId === 'fangde' ? url.origin : undefined)
-  const chunks = []
-  for await (const chunk of response) chunks.push(chunk)
-  let envelope
+// signal/timeout 仅用于版本检查：默认 15 秒总超时并中止请求，不影响安装包下载。
+async function checkUpdate({ baseUrl, platform, currentVersion, signal, timeout }) {
+  const controller = new AbortController()
+  const onAbort = () => controller.abort(signal?.reason || new Error('请求已中止'))
+  if (signal) {
+    if (signal.aborted) throw signal.reason || new Error('请求已中止')
+    signal.addEventListener('abort', onAbort, { once: true })
+  }
+  const timer = Number.isFinite(timeout) && timeout > 0
+    ? setTimeout(() => controller.abort(Object.assign(new Error('请求超时'), { code: 'ETIMEDOUT' })), timeout)
+    : null
   try {
-    envelope = JSON.parse(Buffer.concat(chunks).toString('utf8'))
-  } catch {
-    throw new Error('更新接口返回无效数据')
-  }
-  if (!envelope || typeof envelope !== 'object' || envelope.code !== 0) {
-    throw new Error('更新接口返回错误：' + (envelope?.msg || envelope?.code || '未知错误'))
-  }
-  const data = envelope.data
-  if (!data || typeof data !== 'object' || typeof data.hasUpdate !== 'boolean') {
-    throw new Error('更新接口返回格式错误')
-  }
-  // 无更新时后端仍可能返回当前已上架包信息，或全部为 null；一律以 hasUpdate 为准。
-  if (!data.hasUpdate) return null
-  const { version, downloadUrl, sha256, fileName, sizeBytes } = data
-  if (![version, downloadUrl, sha256, fileName].every(value => typeof value === 'string' && value.trim())) {
-    throw new Error('更新接口缺少必要字段')
-  }
-  if (!/^https?:\/\//i.test(downloadUrl.trim())) throw new Error('更新下载地址无效')
-  if (!SHA256_RE.test(sha256.trim())) throw new Error('更新包校验值无效')
-  if (path.basename(fileName.trim()) !== fileName.trim() || /[\\/\r\n*?:"<>|]/.test(fileName)) {
-    throw new Error('更新包文件名无效')
-  }
-  if (!Number.isSafeInteger(sizeBytes) || sizeBytes <= 0) throw new Error('更新包大小无效')
-  if (platformId === 'fangde' && !/\.deb$/i.test(fileName.trim())) throw new Error('方德更新需要 DEB 安装包')
-  return {
-    version: version.trim(),
-    downloadUrl: downloadUrl.trim(),
-    sha256: sha256.trim().toLowerCase(),
-    fileName: fileName.trim(),
-    sizeBytes
+    const platformId = PLATFORM_IDS[platform] || platform
+    if (!platformId) throw new Error('缺少平台标识')
+    const url = new URL(CHECK_PATH, String(baseUrl).replace(/\/+$/, '') + '/')
+    url.searchParams.set('platformId', platformId)
+    url.searchParams.set('currentVersion', String(currentVersion || ''))
+    const response = await openGet(url.href, MAX_REDIRECTS, platformId === 'fangde' ? url.origin : undefined, controller.signal)
+    const chunks = []
+    for await (const chunk of response) chunks.push(chunk)
+    let envelope
+    try {
+      envelope = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+    } catch {
+      throw new Error('更新接口返回无效数据')
+    }
+    if (!envelope || typeof envelope !== 'object' || envelope.code !== 0) {
+      throw new Error('更新接口返回错误：' + (envelope?.msg || envelope?.code || '未知错误'))
+    }
+    const data = envelope.data
+    if (!data || typeof data !== 'object' || typeof data.hasUpdate !== 'boolean') {
+      throw new Error('更新接口返回格式错误')
+    }
+    // 无更新时后端仍可能返回当前已上架包信息，或全部为 null；一律以 hasUpdate 为准。
+    if (!data.hasUpdate) return null
+    const { version, downloadUrl, sha256, fileName, sizeBytes } = data
+    if (![version, downloadUrl, sha256, fileName].every(value => typeof value === 'string' && value.trim())) {
+      throw new Error('更新接口缺少必要字段')
+    }
+    if (!/^https?:\/\//i.test(downloadUrl.trim())) throw new Error('更新下载地址无效')
+    if (!SHA256_RE.test(sha256.trim())) throw new Error('更新包校验值无效')
+    if (path.basename(fileName.trim()) !== fileName.trim() || /[\\/\r\n*?:"<>|]/.test(fileName)) {
+      throw new Error('更新包文件名无效')
+    }
+    if (!Number.isSafeInteger(sizeBytes) || sizeBytes <= 0) throw new Error('更新包大小无效')
+    if (platformId === 'fangde' && !/\.deb$/i.test(fileName.trim())) throw new Error('方德更新需要 DEB 安装包')
+    return {
+      version: version.trim(),
+      downloadUrl: downloadUrl.trim(),
+      sha256: sha256.trim().toLowerCase(),
+      fileName: fileName.trim(),
+      sizeBytes
+    }
+  } finally {
+    if (timer) clearTimeout(timer)
+    if (signal) signal.removeEventListener('abort', onAbort)
   }
 }
 

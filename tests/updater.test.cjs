@@ -123,6 +123,23 @@ test('拒绝缺字段、非法校验值、非法大小与路径穿越的更新�
   }
 })
 
+test('检查更新的总超时与 AbortSignal 会中止挂起的请求', async () => {
+  await withServer((_req, _res) => { /* 故意不响应 */ }, async baseUrl => {
+    const start = Date.now()
+    await assert.rejects(
+      () => updater.checkUpdate({ baseUrl, platform: 'win32', currentVersion: '1.2.3', timeout: 80 }),
+      /超时|abort|中止/i
+    )
+    assert.ok(Date.now() - start < 2000, '应按总超时快速中止')
+    const controller = new AbortController()
+    setTimeout(() => controller.abort(), 40)
+    await assert.rejects(
+      () => updater.checkUpdate({ baseUrl, platform: 'win32', currentVersion: '1.2.3', signal: controller.signal }),
+      /abort|中止/i
+    )
+  })
+})
+
 test('下载跟随 302 重定向，按 sizeBytes 回报进度并校验 SHA-256', async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'updater-test-'))
   t.after(() => fs.rm(dir, { recursive: true, force: true }))

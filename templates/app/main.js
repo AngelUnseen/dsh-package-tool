@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Tray, Menu, session, ipcMain, nativeTheme, safeStorage, WebContentsView } = require('electron')
+const { app, BrowserWindow, Tray, Menu, session, ipcMain, nativeTheme, safeStorage, WebContentsView, powerMonitor } = require('electron')
 const { spawn } = require('node:child_process')
 const path = require('node:path')
 const fs = require('node:fs')
@@ -16,6 +16,7 @@ if (process.platform === 'win32') app.setAppUserModelId('com.internal.dsh.offlin
 const { dshHome, dshLauncher, childEnv, prepareProfile, installPlugins } =
   require('./runtime.cjs')(packagedResources, dataDir, log)
 const updater = require('./updater.cjs')
+const { createUpdateQuery, createAutoUpdateScheduler } = require('./auto-update.cjs')
 const debUpdate = process.platform === 'linux' && process.arch === 'x64'
 const supportsUpdates = process.platform === 'win32' || debUpdate
 const host = config.webHost || '127.0.0.1'
@@ -53,6 +54,14 @@ function resolveAuth() {
   return { baseUrl: String(baseUrl || '').replace(/\/+$/, ''), paths }
 }
 const authConfig = resolveAuth()
+// 自动与手动检查共用一个进行中的查询 Promise，避免并发重复请求。
+const queryUpdate = createUpdateQuery({
+  getBaseUrl: () => authConfig.baseUrl,
+  getPlatform: () => process.platform,
+  getCurrentVersion: () => config.productVersion || app.getVersion(),
+  isStopped: () => stopping || !supportsUpdates,
+  updater
+})
 // 工作台可在应用内换肤，但 CSS 主题不会改变 Chromium 的 prefers-color-scheme。
 // 记录系统原始外观，使工作台主题与系统一致时仍把主题控制权交还系统。
 let systemDark = nativeTheme.shouldUseDarkColors
@@ -95,6 +104,17 @@ let authSession
 let workspaceStale = false
 let aboutView
 let aboutParent
+let noticeView
+let noticeParent
+let noticeVersion = ''
+// 保留自动检查返回的完整更新信息，供「立即更新」静默复核后直接下载。
+let discoveredUpdate = null
+const NOTICE_WIDTH = 320
+const NOTICE_HEIGHT = 132
+const NOTICE_MARGIN = 16
+const NOTICE_TOP = 40 + NOTICE_MARGIN
+let autoUpdate
+const onPowerResume = () => autoUpdate?.onResume()
 let hubRelogin = null
 let reporterKickoff = null
 let reporterTimer = null
@@ -538,6 +558,7 @@ function fatal(message) {
   allowed = false
   webError = message
   log(message)
+  closeUpdateNotice()
   workspace?.hide()
   if (!background) gate.show()
   showStatus(message + '。可点击「重试启动」，或退出托盘应用后重新启动。', true).catch(log)
@@ -623,7 +644,11 @@ async function finishAuth(silent = false) {
   }
   allowed = true
   gate.hide()
-  if (!background) restore()
+  if (!background) {
+    // 前台首次进入工作台后开始 30 秒首查；后台启动则等托盘恢复进入工作台再计时。
+    restore()
+    autoUpdate?.start()
+  }
   scheduleSessionReporter()
 }
 
@@ -631,6 +656,7 @@ async function finishAuth(silent = false) {
 async function logout() {
   if (stopping || !allowed) return
   closeAbout()
+  closeUpdateNotice()
   allowed = false
   background = false
   workspaceStale = true
@@ -797,6 +823,7 @@ function restore() {
   if (target.isMinimized()) target.restore()
   target.show()
   target.focus()
+  autoUpdate?.onDisplayable()
   if (!allowed && !checking && !webError) authorize(true).catch(log)
 }
 
@@ -835,6 +862,8 @@ function closeAbout() {
     try { parent.contentView.removeChildView(view) } catch { /* 窗口可能已销毁 */ }
   }
   if (!view.webContents.isDestroyed()) view.webContents.close()
+  // 关于窗口关闭后恢复之前已发现但未处理的更新提示。
+  autoUpdate?.onDisplayable()
 }
 
 function showAboutDialog(win) {
@@ -843,6 +872,7 @@ function showAboutDialog(win) {
     aboutView.webContents.focus()
     return
   }
+  closeUpdateNotice()
   const view = new WebContentsView({
     webPreferences: {
       preload: path.join(__dirname, 'about-preload.js'),
@@ -914,8 +944,120 @@ function setupAboutIpc() {
   })
 }
 
+const noticeFile = path.join(__dirname, 'update-notice.html')
+const noticeUrl = require('node:url').pathToFileURL(noticeFile).href
+
+// 工作台前台聚焦且没有登录页、关于或更新窗口时才展示提示。
+function canShowNotice() {
+  return !stopping && allowed && !background && workspace && !workspace.isDestroyed() &&
+    workspace.isVisible() && !workspace.isMinimized() && workspace.isFocused() &&
+    !aboutView && !updateWindow
+}
+
+function layoutNotice() {
+  if (!noticeView || !noticeParent || noticeParent.isDestroyed()) return
+  const { width } = noticeParent.getContentBounds()
+  const cardWidth = Math.min(NOTICE_WIDTH, Math.max(0, width - NOTICE_MARGIN * 2))
+  // 右上角紧凑卡片：与卡片等尺寸，透明区域不拦截工作台鼠标操作。
+  noticeView.setBounds({
+    x: Math.max(0, width - cardWidth - NOTICE_MARGIN),
+    y: NOTICE_TOP,
+    width: cardWidth,
+    height: NOTICE_HEIGHT
+  })
+}
+
+function closeUpdateNotice() {
+  const view = noticeView
+  const parent = noticeParent
+  if (!view) return
+  noticeView = undefined
+  noticeParent = undefined
+  noticeVersion = ''
+  if (parent && !parent.isDestroyed()) {
+    parent.off('resize', layoutNotice)
+    parent.off('hide', closeUpdateNotice)
+    parent.off('closed', closeUpdateNotice)
+    try { parent.contentView.removeChildView(view) } catch { /* 窗口可能已销毁 */ }
+  }
+  if (!view.webContents.isDestroyed()) view.webContents.close()
+}
+
+function showUpdateNotice(version) {
+  if (stopping || !version || !canShowNotice()) return
+  const normalized = String(version)
+  if (noticeView) {
+    // 提示已展示期间发现更高版本时，刷新提示中的版本号；同版本不重复重建。
+    if (noticeVersion === normalized) return
+    closeUpdateNotice()
+  }
+  const win = workspace
+  const view = new WebContentsView({
+    webPreferences: {
+      preload: path.join(__dirname, 'update-notice-preload.js'),
+      contextIsolation: true, sandbox: true, nodeIntegration: false
+    }
+  })
+  noticeView = view
+  noticeParent = win
+  noticeVersion = normalized
+  view.setBackgroundColor('#00000000')
+  win.contentView.addChildView(view)
+  layoutNotice()
+  win.on('resize', layoutNotice)
+  win.once('hide', closeUpdateNotice)
+  win.once('closed', closeUpdateNotice)
+  view.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  view.webContents.on('will-navigate', event => event.preventDefault())
+  view.webContents.once('destroyed', () => {
+    if (noticeView === view) closeUpdateNotice()
+  })
+  view.webContents.loadFile(noticeFile, { query: { version: noticeVersion } }).catch(error => {
+    log('显示更新提示失败：' + error.message)
+    if (noticeView === view) closeUpdateNotice()
+  })
+}
+
+// 点击「立即更新」：静默复核版本，同版本直接进入下载进度，版本变化则刷新提示等待重新确认。
+async function confirmAndInstallNotice(version) {
+  if (stopping || !version || !supportsUpdates) return
+  const cached = discoveredUpdate
+  const latest = await queryUpdate()
+  if (stopping) return
+  if (!latest) {
+    // 服务端撤回版本：清除提示与延后记录，不进入下载。
+    discoveredUpdate = null
+    autoUpdate?.refresh(null)
+    return
+  }
+  discoveredUpdate = latest
+  if (latest.version !== version || !cached || cached.version !== version) {
+    autoUpdate?.refresh(latest)
+    return
+  }
+  closeUpdateNotice()
+  await checkForUpdates(latest)
+}
+
+function setupNoticeIpc() {
+  // 与关于窗口一致：仅接受来自本应用提示页主 frame 的动作。
+  ipcMain.on('update-notice:action', (event, action) => {
+    const contents = noticeView?.webContents
+    if (!['install', 'later', 'close'].includes(action) || !contents || contents.isDestroyed() ||
+        event.sender !== contents || event.senderFrame !== contents.mainFrame ||
+        !event.senderFrame.url.startsWith(noticeUrl + '?')) return
+    const version = noticeVersion
+    if (action === 'install') {
+      void confirmAndInstallNotice(version).catch(error => log('复核更新失败：' + error.message))
+      return
+    }
+    // 关闭或稍后提醒沿用现有 24 小时延后策略。
+    autoUpdate?.snooze(version)
+  })
+}
+
 let updateWindow
-async function checkForUpdates() {
+async function checkForUpdates(initialInfo) {
   if (stopping || !supportsUpdates) return
   if (updateWindow) {
     updateWindow.show()
@@ -932,11 +1074,13 @@ async function checkForUpdates() {
     }
   })
   updateWindow = win
+  closeUpdateNotice()
   const contents = win.webContents
   contents.setWindowOpenHandler(() => ({ action: 'deny' }))
   contents.on('will-navigate', event => event.preventDefault())
   let busy = false
-  let info
+  let info = initialInfo || undefined
+  let shownVersion = null
   const current = config.productVersion || app.getVersion()
   const active = () => !stopping && !win.isDestroyed() && updateWindow === win
   function render(title, detail, options = {}) {
@@ -944,11 +1088,16 @@ async function checkForUpdates() {
   }
   async function check() {
     info = undefined
+    shownVersion = null
     render('正在检查更新', '当前版本 ' + current, { progress: -1 })
     if (!authConfig.baseUrl) return render('无法检查更新', '未配置更新地址，请联系管理员。')
     try {
-      info = await updater.checkUpdate({ baseUrl: authConfig.baseUrl, platform: process.platform, currentVersion: current })
+      info = await queryUpdate()
+      discoveredUpdate = info || null
+      // 手动结果同步刷新自动发现提示与下一次调度。
+      autoUpdate?.refresh(info)
       if (!info) return render('已是最新版本', '当前版本 ' + current)
+      shownVersion = info.version
       const notice = debUpdate ? '需系统授权，安装后自动重启，请先保存工作。' +
         (authConfig.baseUrl.startsWith('http:') ? '\n仅在可信内网中授权 HTTP 更新。' : '') :
         '安装时应用将退出并自动重启，请先保存工作。'
@@ -962,6 +1111,8 @@ async function checkForUpdates() {
   }
   async function install() {
     busy = true
+    // 下载及安装期间暂停自动检查，避免与安装包下载争抢网络。
+    autoUpdate?.setPaused(true)
     let destPath
     let verified = false
     let stage = '下载更新包'
@@ -992,6 +1143,8 @@ async function checkForUpdates() {
         stage = '准备安装'
         render('正在准备安装', '请在系统窗口中授权，更新包复核通过后应用将退出。', { progress: -1, locked: true })
         await updater.launchDebUpdate({ installerPath: destPath, info, canQuit: active })
+        discoveredUpdate = null
+        autoUpdate?.clear()
         win.destroy()
         app.quit()
         return
@@ -1005,6 +1158,8 @@ async function checkForUpdates() {
       })
       await updater.launchUpdate({ scriptPath, canQuit: active })
       log('更新窗口已就绪，准备退出并安装新版本…')
+      discoveredUpdate = null
+      autoUpdate?.clear()
       win.destroy()
       app.quit()
     } catch (error) {
@@ -1019,10 +1174,17 @@ async function checkForUpdates() {
         }
       }
       render(stage + '失败', error.message + '\n当前版本未受影响。', { action: '重试' })
+    } finally {
+      autoUpdate?.setPaused(false)
     }
   }
   win.on('close', event => { if (busy && !stopping) event.preventDefault() })
-  win.once('closed', () => { updateWindow = undefined })
+  win.once('closed', () => {
+    updateWindow = undefined
+    // 关闭已展示新版本的更新窗口，等同于「稍后提醒」。
+    if (shownVersion) autoUpdate?.snooze(shownVersion)
+    else autoUpdate?.onDisplayable()
+  })
   contents.ipc.on('update:action', (event, action) => {
     if (busy || !active() || event.senderFrame !== contents.mainFrame ||
         event.senderFrame.url !== aboutUrl + '?update=1') return
@@ -1034,7 +1196,8 @@ async function checkForUpdates() {
     await win.loadFile(aboutFile, { query: { update: '1' } })
     if (!active()) return
     win.show()
-    await check()
+    if (initialInfo) await install()
+    else await check()
   } catch (error) {
     if (!win.isDestroyed()) win.destroy()
     throw error
@@ -1254,7 +1417,14 @@ function createWindows() {
   })
   workspace.on('show', () => {
     if (!allowed || background) workspace.hide()
+    else {
+      layoutNotice()
+      autoUpdate?.onDisplayable()
+    }
   })
+  workspace.on('focus', () => autoUpdate?.onDisplayable())
+  workspace.on('hide', closeUpdateNotice)
+  workspace.on('resize', layoutNotice)
   for (const win of [gate, workspace]) {
     win.setMenu(null)
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
@@ -1307,6 +1477,8 @@ if (process.platform === 'win32' && process.argv.includes('--install-plugins')) 
   })
   app.on('activate', restore)
   app.on('before-quit', (event) => {
+    autoUpdate?.stop()
+    powerMonitor.off('resume', onPowerResume)
     if (reporterChild && !stopping) {
       // 给上报进程最多 2 秒收尾，再继续真正的退出流程。
       event.preventDefault()
@@ -1324,6 +1496,24 @@ if (process.platform === 'win32' && process.argv.includes('--install-plugins')) 
     setupTray()
     setupLoginIpc()
     setupAboutIpc()
+    setupNoticeIpc()
+    autoUpdate = createAutoUpdateScheduler({
+      enabled: supportsUpdates && !!authConfig.baseUrl,
+      check: options => queryUpdate(options).then(info => {
+        discoveredUpdate = info || null
+        return info
+      }),
+      stateFile: path.join(dataDir, 'auto-update-state.json'),
+      scope: {
+        baseUrl: authConfig.baseUrl, platform: process.platform,
+        currentVersion: config.productVersion || app.getVersion()
+      },
+      isDisplayable: canShowNotice,
+      showNotice: showUpdateNotice,
+      hideNotice: closeUpdateNotice,
+      log
+    })
+    powerMonitor.on('resume', onPowerResume)
     warmup = bootWeb().catch(error => fatal(error.message))
     authorize().catch(log)
   }).catch(error => {

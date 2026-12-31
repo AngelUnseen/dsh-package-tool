@@ -1,5 +1,5 @@
 import type { PackConfig, PackageType } from '../../shared/types'
-import { cached, digest, key, timed } from './cache'
+import { cacheRoot, cached, digest, key, timed } from './cache'
 import { spawn } from 'node:child_process'
 import { existsSync, createWriteStream } from 'node:fs'
 import { copyFile, stat, readdir, mkdir, writeFile, rm, symlink } from 'node:fs/promises'
@@ -188,6 +188,7 @@ export async function prepareDependencies(dir: string, log: LogFn, onMiss?: () =
   let installed = false
   const archive = await cached(id, async file => {
     onMiss?.()
+    await ensureNode(dir, node, log)
     await timed(log, 'npm 安装依赖', () => installDsh(dir, log))
     installed = true
     await timed(log, '保存依赖', () => archiveTree(resources, file, 'node_modules'))
@@ -198,6 +199,30 @@ export async function prepareDependencies(dir: string, log: LogFn, onMiss?: () =
       if (!installed) await timed(log, '恢复依赖', () => restoreTree(resources, archive))
     }
   }
+}
+
+async function ensureNode(dir: string, node: string, log: LogFn) {
+  if (!existsSync(join(dir, 'resources/primary-runtime/dependencies/node'))) {
+    await timed(log, '解压 Node.js', () => extractNode(dir, join(dir, '_download', node)))
+  }
+}
+
+// 首次下载时仍与网络并行解压。已有下载时推迟到成品和运行时均未命中。
+export async function expandRuntime(dir: string, config: PackConfig, log: LogFn) {
+  if (existsSync(join(dir, 'resources/primary-runtime/dependencies/pnpm'))) return
+  const release = getRelease(config.dshVersion)
+  const download = join(dir, '_download')
+  const files = await readdir(download)
+  const node = files.find(name => name.startsWith('node-v'))
+  const python = files.find(name => name.startsWith('python-') && name.endsWith('.tar.gz'))
+  if (!node || !python) throw new Error('缺失运行时归档')
+  const wheels = targetWheels(release, config.packageType).map(wheel => join(download, basename(new URL(wheel.url).pathname)))
+  const jobs = await Promise.allSettled([
+    ensureNode(dir, node, log).then(() => timed(log, '解压 pnpm', () => extractPnpm(dir))),
+    timed(log, '解压 Python', () => extractPython(release.python, dir, join(download, python)))
+      .then(() => timed(log, '预装 Python 库', () => installPythonWheels(release.python, dir, wheels)))
+  ])
+  for (const job of jobs) if (job.status === 'rejected') throw job.reason
 }
 
 export async function prepareMaterials(dir: string, config: PackConfig, log: LogFn, phase: (name: string) => void,
@@ -212,6 +237,8 @@ export async function prepareMaterials(dir: string, config: PackConfig, log: Log
   const expected = 4 + wheels.length
   const download = join(dir, '_download')
   await mkdir(download, { recursive: true })
+  const nodeUrl = NODE_MIRROR + 'v' + release.node + '/' + node
+  const expand = !existsSync(join(cacheRoot(), key('Node.js:' + nodeUrl) + '.sha256'))
   const sizes = new Map<string, [number, number | undefined]>()
   async function get(name: string, file: string, url: string, checksum?: string) {
     return timed(log, '准备 ' + name, async () => {
@@ -233,8 +260,8 @@ export async function prepareMaterials(dir: string, config: PackConfig, log: Log
     })
   }
   phase('materials')
-  const nodeReady = get('Node.js', node, NODE_MIRROR + 'v' + release.node + '/' + node)
-    .then(path => timed(log, '解压 Node.js', () => extractNode(dir, path)))
+  const nodeReady = get('Node.js', node, nodeUrl)
+    .then(path => expand ? timed(log, '解压 Node.js', () => extractNode(dir, path)) : undefined)
   const pythonReady = (async () => {
     const build = pythonArchive(release, target)
     let archive: string | undefined
@@ -247,19 +274,24 @@ export async function prepareMaterials(dir: string, config: PackConfig, log: Log
       }
     }
     if (!archive) throw new Error('Python 运行时下载失败：所有来源均不可用')
-    return timed(log, '解压 Python', () => extractPython(release.python, dir, archive!))
+    return archive
   })()
   const dshReady = get('DSH', 'dsh.tgz', DSH_REGISTRY + '/' + DSH_PACKAGE + '/-/dsh-' + config.dshVersion + '.tgz')
   const pnpmDownload = get('pnpm', 'pnpm.tgz', pnpmUrl(release.pnpm))
   const wheelsReady = Promise.all([
     pythonReady,
     ...wheels.map(wheel => get('wheel:' + basename(new URL(wheel.url).pathname), basename(new URL(wheel.url).pathname), wheel.url, wheel.sha256))
-  ]).then(([, ...files]) => timed(log, '预装 Python 库', () => installPythonWheels(release.python, dir, files as string[])))
+  ]).then(async ([archive, ...files]) => {
+    if (!expand) return
+    await timed(log, '解压 Python', () => extractPython(release.python, dir, archive))
+    await timed(log, '预装 Python 库', () => installPythonWheels(release.python, dir, files))
+  })
   // pnpm 会在 Node 的 bin 中写入启动脚本，需等待 Node 解压完毕。
   const pnpmReady = Promise.all([nodeReady, pnpmDownload])
-    .then(() => timed(log, '解压 pnpm', () => extractPnpm(dir)))
+    .then(() => expand ? timed(log, '解压 pnpm', () => extractPnpm(dir)) : undefined)
   const results = await Promise.allSettled([nodeReady, pythonReady, dshReady, pnpmDownload, pnpmReady, wheelsReady])
   for (const result of results) if (result.status === 'rejected') throw result.reason
   phase('extract-runtime')
+  await mkdir(join(dir, 'resources/primary-runtime'), { recursive: true })
   await writeRuntimeManifest(dir, config)
 }

@@ -51,7 +51,7 @@ function pluginBatches(raw, registry) {
 
 // Electron 主进程与 DEB 无界面安装进程共用同一份运行环境和 profile 迁移逻辑。
 function createRuntime(packagedResources, dataDir, log) {
-  const resourcesDir = path.join(__dirname, 'dsh')
+  const resourcesDir = path.join(packagedResources, 'dsh.asar', 'dsh')
   const runtime = path.join(packagedResources, 'runtime')
   const primaryRuntime = path.join(runtime, 'primary-runtime')
   const dependencies = path.join(primaryRuntime, 'dependencies')
@@ -83,7 +83,7 @@ function createRuntime(packagedResources, dataDir, log) {
     }
     env.DSH_HOME = dshHome
     env.DSH_RESOURCES_DIR = resourcesDir
-    // 使用 Electron 的 Node 模式读取 app.asar 内的 ESM 和原生模块。
+    // 使用 Electron 的 Node 模式读取 dsh.asar 内的 ESM 和原生模块。
     env.ELECTRON_RUN_AS_NODE = '1'
     delete env.ELECTRON_NO_ASAR
     env.NODE_OPTIONS = ''

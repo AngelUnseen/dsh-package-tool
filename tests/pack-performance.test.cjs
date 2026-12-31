@@ -149,6 +149,8 @@ test('本地小型归档首次解压和离线复用结果一致', async t => {
     await materials.prepareMaterials(dir, DEFAULT_CONFIG, message => {
       if (message.startsWith('完成 解压 Node.js')) releasePython()
     }, quiet)
+    if (pass === 'second') await assert.rejects(fs.access(join(dir, 'resources/primary-runtime/dependencies')))
+    await materials.expandRuntime(dir, DEFAULT_CONFIG, quiet)
     const deps = join(dir, 'resources/primary-runtime/dependencies')
     assert.equal(await fs.readFile(join(deps, 'node/bin/node.exe'), 'utf8'), 'node/node.exe')
     assert.match(await fs.readFile(join(deps, 'node/bin/pnpm.cmd'), 'utf8'), /pnpm.mjs/)
@@ -157,7 +159,7 @@ test('本地小型归档首次解压和离线复用结果一致', async t => {
   }
 })
 
-test('预构建命中后重新生成卸载清单，走正式 NSIS 并保存产物', async t => {
+test('更改配置后复用基础资源，合并卸载清单并保留 NSIS 输出', async t => {
   if (process.env.WIN_CSC_LINK || process.env.CSC_LINK) return t.skip('签名时禁用复用')
   const root = await fixture(t)
   const dir = join(root, 'stage')
@@ -171,7 +173,11 @@ test('预构建命中后重新生成卸载清单，走正式 NSIS 并保存产�
   const app = join(root, 'app')
   await fs.mkdir(app)
   await fs.writeFile(join(app, 'sample.txt'), 'original')
-  await cache.publish(await snapshotId(dir, 'deps'), f => materials.archiveTree(app, f, '.'))
+  const { baseId, saveBase } = require('../src/main/pack/base')
+  for (const level of [process.env.ELECTRON_BUILDER_COMPRESSION_LEVEL || '5', '1']) {
+    await saveBase(require('../src/main/pack/builder').runtimeId([], true, level), { dir: app, paths: [] })
+    await saveBase(baseId('deps', true, level), { dir: app, paths: ['Fsample.txt'] })
+  }
   t.mock.method(materials, 'prepareDependencies', async () => ({
     hash: 'deps', restore() { assert.fail('预构建命中后无需解压 npm 依赖') }
   }))
@@ -184,7 +190,12 @@ test('预构建命中后重新生成卸载清单，走正式 NSIS 并保存产�
     assert.equal(options.config.compression, 'normal')
     assert.equal(process.env.ELECTRON_BUILDER_COMPRESSION_LEVEL, expectedLevel)
     assert.equal(options.config.nsis.differentialPackage, false)
-    assert.equal(await fs.readFile(join(options.prepackaged, 'sample.txt'), 'utf8'), 'original')
+    assert.equal(options.config.files.some(file => file.from === 'resources/node_modules'), false)
+    const out = join(options.config.directories.output, 'win-unpacked')
+    await fs.mkdir(join(out, 'resources'), { recursive: true })
+    const { lookupBase } = require('../src/main/pack/base')
+    const hit = await lookupBase(baseId('deps', true, expectedLevel), quiet)
+    await require('../src/main/pack/builder').writeManifest(out, dir, hit.paths)
     assert.match(await fs.readFile(join(dir, 'installed-files.txt'), 'utf16le'), /Fsample.txt/)
     const target = join(options.config.directories.output, 'sample.exe')
     await fs.writeFile(target, 'installer')
@@ -194,11 +205,11 @@ test('预构建命中后重新生成卸载清单，走正式 NSIS 并保存产�
   const config = { ...DEFAULT_CONFIG, productVersion: '1.0.0', outputDir: root }
   const [output] = await buildInstaller(dir, config)
   assert.equal(await fs.readFile(output, 'utf8'), 'installer')
-  assert.equal(tools.mock.calls[0].arguments[1], false)
+  assert.equal(tools.mock.calls[0].arguments[1], true)
   const [other] = await buildInstaller(dir, { ...config, outputDir: join(root, 'second') })
   assert.equal(await fs.readFile(other, 'utf8'), 'installer')
   assert.equal(tools.mock.callCount(), 1)
-  await fs.appendFile(join(dir, 'cleanup.cjs'), '// updated')
+  await fs.writeFile(join(dir, 'app-config.json'), '{"updated":true}')
   await buildInstaller(dir, config)
   assert.equal(tools.mock.callCount(), 2)
   assert.equal(await fs.readFile(output, 'utf8'), 'installer')
@@ -361,8 +372,9 @@ test('总量限制包含元数据，跨类别按最久未用顺序淘汰，保�
   const limit = 64 + 'node_modules/x'.length
   const { remove, remaining } = await planEviction(root, limit)
   assert.equal(remaining, limit)
-  assert.deepEqual(remove.map(entry => entry.kind), ['materials', 'installer'])
+  assert.deepEqual(remove.map(entry => entry.kind), ['installer'])
   await pruneCache(quiet, root, limit)
+  assert.ok(await cache.lookup('node', quiet))
   assert.ok(await cache.lookup('deps', quiet))
   assert.equal(await fs.readFile(output, 'utf8'), 'MZ')
   assert.equal(await fs.readFile(invalid.file, 'utf8'), 'MZbad')
@@ -371,8 +383,8 @@ test('总量限制包含元数据，跨类别按最久未用顺序淘汰，保�
 
 test('同一键的旧数据淘汰后仍能读取最新内容', async t => {
   await fixture(t)
-  const first = await cachedSample('same', 'one', 3)
-  const last = await cachedSample('same', 'two', 1)
+  const first = await cachedSample('same', 'MZone', 3)
+  const last = await cachedSample('same', 'MZtwo', 1)
   await pruneCache(quiet)
   await assert.rejects(fs.access(first.file))
   assert.equal(await cache.lookup('same', quiet), last.file)
@@ -390,4 +402,66 @@ test('打包失败和其他任务运行中不清理，最后成功的任务完�
   })
   await assert.rejects(fs.access(old.file))
   assert.equal((await fs.readdir(cache.cacheRoot())).some(n => n.startsWith('.pack-')), false)
+})
+
+test('基础资源目录校验、损坏重建、容量统计与手动清理', async t => {
+  const root = await fixture(t)
+  const { baseId, saveBase, lookupBase } = require('../src/main/pack/base')
+  const { inventory } = require('../src/main/pack/cache-inventory')
+  const id = baseId('fixture', false)
+  const dir = join(root, 'base')
+  await fs.mkdir(dir)
+  await fs.writeFile(join(dir, 'dsh.asar'), Buffer.alloc(4096))
+  await saveBase(id, { dir, paths: [] })
+  const first = await lookupBase(id, quiet)
+  assert.ok((await planEviction()).remaining >= 4096)
+  await fs.writeFile(join(first.dir, 'dsh.asar'), 'corrupt')
+  assert.equal(await lookupBase(id, quiet), undefined)
+  await saveBase(id, { dir, paths: [] })
+  await pruneCache(quiet)
+  await assert.rejects(fs.access(first.dir))
+  const next = await lookupBase(id, quiet)
+  await inventory(['local:app'], false, cache.cacheRoot(), root)
+  await assert.rejects(fs.access(next.dir))
+  await fs.access(join(dir, 'dsh.asar'))
+})
+
+test('运行时只跟随运行时物料和目标压缩参数变化', () => {
+  const { runtimeId } = require('../src/main/pack/builder')
+  const inputs = [['node.zip', 'node'], ['python.tar.gz', 'python'], ['pnpm.tgz', 'pnpm'], ['pkg.whl', 'wheel']]
+  const id = runtimeId(inputs, true, '5')
+  assert.equal(runtimeId([...inputs, ['dsh.tgz', 'new']], true, '5'), id)
+  for (const changed of inputs) {
+    assert.notEqual(runtimeId(inputs.map(pair => pair === changed ? [pair[0], 'new'] : pair), true, '5'), id)
+  }
+  assert.notEqual(runtimeId(inputs, true, '1'), id)
+  assert.notEqual(runtimeId(inputs, false, '5'), id)
+  assert.equal(runtimeId(inputs, false, '1'), runtimeId(inputs, false, '5'))
+})
+
+test('Electron、运行时和 DSH 分别保留一份，手动清理互不影响', async t => {
+  const root = await fixture(t)
+  const { saveBase, lookupBase } = require('../src/main/pack/base')
+  const { inventory } = require('../src/main/pack/cache-inventory')
+  const dir = join(root, 'files')
+  await fs.mkdir(dir)
+  await fs.writeFile(join(dir, 'fixture'), 'data')
+  for (const id of ['Electron:test', '运行时:test', 'DSH 基础资源:test']) {
+    await saveBase(id, { dir, paths: [] })
+  }
+  assert.deepEqual((await planEviction()).remove, [])
+  await inventory(['local:runtime'], false, cache.cacheRoot(), root)
+  assert.equal(await lookupBase('运行时:test', quiet), undefined)
+  assert.ok(await lookupBase('Electron:test', quiet))
+  assert.ok(await lookupBase('DSH 基础资源:test', quiet))
+})
+
+test('方德使用应用内图标，移除 FPM 自动添加的 hicolor 副本并继续构建', async () => {
+  const { omitDebThemeIcon } = require('../src/main/pack/builder')
+  const keep = ['--before-install', 'pre.sh', '/output/=/opt/DeepSeek Harness',
+    'other.png=/usr/share/icons/hicolor/128x128/apps/Other.png',
+    'launcher=/usr/share/applications/DeepSeek Harness.desktop']
+  const args = [...keep, '/stage/icon.png=/usr/share/icons/hicolor/0x0/apps/DeepSeek Harness.png']
+  assert.equal(await omitDebThemeIcon([args, 'launcher']), false)
+  assert.deepEqual(args, keep)
 })

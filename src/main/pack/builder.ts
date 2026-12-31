@@ -6,10 +6,25 @@ import { randomUUID } from 'node:crypto'
 import { createReadStream, createWriteStream, readdirSync, statSync } from 'node:fs'
 import { pipeline } from 'node:stream/promises'
 import { chmod, copyFile, mkdir, rename, rm, readFile, writeFile, readdir } from 'node:fs/promises'
-import { join, relative } from 'node:path'
+import { join, relative, resolve } from 'node:path'
 import { installerName, type PackConfig } from '../../shared/types'
 import { digest, key, lookup, publish, timed } from './cache'
-import { archiveTree, prepareDependencies, restoreTree, type LogFn } from './materials'
+import { baseId, collectBase, collectRuntime, collectShell, includeBase, lookupBase, saveBase } from './base'
+import { expandRuntime, prepareDependencies, type LogFn } from './materials'
+
+// 桌面入口直接使用 /opt 下的 PNG。builder 24 会把单个 PNG 额外映射到
+// hicolor/0x0，触发 GTK 重建共享图标缓存。仅移除本应用的冗余映射。
+export async function omitDebThemeIcon(options: unknown) {
+  if (!Array.isArray(options) || !Array.isArray(options[0])) return false
+  const args = options[0]
+  for (let i = args.length - 1; i >= 0; i--) {
+    if (typeof args[i] === 'string' &&
+      /=\/usr\/share\/icons\/hicolor\/[^/]+\/apps\/DeepSeek Harness\.png$/.test(args[i])) {
+      args.splice(i, 1)
+    }
+  }
+  return false // 继续执行 FPM
+}
 
 /** 调用 electron-builder 产出安装包，并按约定重命名产物 */
 export async function buildInstaller(
@@ -52,11 +67,12 @@ async function buildPackage(stagingDir: string, config: PackConfig, log: LogFn, 
   try {
     const dependencies = await timed(log, '准备 DSH 依赖', () => prepareDependencies(stagingDir, log, () => {
       phase('install')
-      startTools(true)
     }))
-    // Windows 未签名输出可完整复用。模板、动态配置和运行时任一变化均重新组装。
-    const appKey = signing ? undefined : await snapshotId(stagingDir, dependencies.hash, isWindows)
-    const snapshot = isWindows ? appKey : undefined
+    // 成品包含动态配置。独立 DSH 归档只依赖构建规则和依赖内容。
+    const downloads = await downloadHashes(stagingDir)
+    const appKey = signing ? undefined : await snapshotId(stagingDir, dependencies.hash, isWindows, downloads)
+    const level = process.env.ELECTRON_BUILDER_COMPRESSION_LEVEL || '5'
+    const stableKey = baseId(dependencies.hash, isWindows, isWindows ? level : undefined)
     const target = join(config.outputDir, installerName(config))
     const installerId = appKey && await installerCacheId(stagingDir, config, appKey)
     const hit = installerId && await timed(log, '校验安装包缓存', () => lookup(installerId, log))
@@ -65,24 +81,22 @@ async function buildPackage(stagingDir: string, config: PackConfig, log: LogFn, 
       await timed(log, '复用安装包', () => saveInstaller(hit, target, true))
       return [target]
     }
-    const archive = snapshot && await lookup(snapshot, log)
-    const prepackaged = archive ? join(workOutput, 'win-unpacked') : undefined
-    startTools(!archive)
-    if (!archive) {
+    const shellKey = 'Electron:' + key('shell-v1', electronVersion, process.platform, process.arch,
+      require('electron-builder/package.json').version, isWindows ? level : '')
+    const runtimeKey = runtimeId(downloads, isWindows, level)
+    const [base, shell, environment] = await timed(log, '检查基础资源', () => Promise.all(
+      [stableKey, shellKey, runtimeKey].map(id => signing ? undefined : lookupBase(id, log))))
+    const runtimeDir = environment?.dir || join(workOutput, 'environment')
+    const shellDir = shell?.dir || join(workOutput, 'shell')
+    const baseDir = base?.dir || join(workOutput, 'base')
+    startTools(!shell)
+    if (!environment) await expandRuntime(stagingDir, config, log)
+    if (!base) {
       await dependencies.restore()
       if (isWindows) await adaptWorkspacePicker(stagingDir, log)
     }
     phase('electron')
     log('正在准备 Electron 应用…')
-    if (archive && prepackaged) {
-      await mkdir(prepackaged, { recursive: true })
-      await timed(log, '恢复 Electron 应用', () => restoreTree(prepackaged, archive))
-      phase('manifest')
-      await timed(log, '生成卸载清单', () => writeManifest(prepackaged, stagingDir))
-      phase('compress')
-    }
-    if (archive) log('正在压缩应用文件…')
-    let appDir: string | undefined
     await tools
     let start = performance.now()
     const report = (label: string) => {
@@ -90,8 +104,8 @@ async function buildPackage(stagingDir: string, config: PackConfig, log: LogFn, 
       start = performance.now()
     }
     const run = () => build({
-      prepackaged,
       projectDir: stagingDir,
+      effectiveOptionComputed: isWindows ? undefined : omitDebThemeIcon,
       x64: true,
       config: {
         compression: 'normal',
@@ -99,16 +113,17 @@ async function buildPackage(stagingDir: string, config: PackConfig, log: LogFn, 
         productName: 'DeepSeek Harness',
         // DSH 的菜单依赖 CSS Anchor Positioning，与官方 Desktop 使用相同版本。
         electronVersion,
+        electronDist: shell ? resolve(shell.dir, 'dist') : undefined,
         defaultArch: 'x64',
         directories: { output: workOutput },
         files: [
           ...(isWindows ? [] : ['update-launcher.sh']),
-          'main.js', 'runtime.cjs', 'data-dir.cjs', 'web-supervisor.cjs', 'session-reporter.cjs', 'no-official-account.yml', 'updater.cjs', 'update-launcher.ps1', 'about.html', 'about-preload.js', 'workspace-picker.cjs', 'password-store.cjs', 'shortcuts-store.cjs', 'shortcuts-protocol.cjs', 'index.html', 'login.html', 'gate.css', 'login-preload.js', 'workspace-preload.js', 'icon.png', 'app-config.json',
-          {
+          'main.js', 'runtime.cjs', 'data-dir.cjs', 'web-supervisor.cjs', 'session-reporter.cjs', 'no-official-account.yml', 'updater.cjs', 'update-launcher.ps1', 'auto-update.cjs', 'update-notice.html', 'update-notice-preload.js', 'about.html', 'about-preload.js', 'workspace-picker.cjs', 'password-store.cjs', 'shortcuts-store.cjs', 'shortcuts-protocol.cjs', 'index.html', 'login.html', 'gate.css', 'login-preload.js', 'workspace-preload.js', 'icon.png', 'app-config.json',
+          ...(base ? [] : [{
             from: 'resources/node_modules',
             to: 'dsh/node_modules',
             filter: ['**/*', '!.bin/**', '!.package-lock.json']
-          }
+          }])
         ],
         // 保留 npm 未提升的嵌套依赖。原生库、辅助程序及其配套文件需要真实路径。
         includeSubNodeModules: true,
@@ -125,8 +140,18 @@ async function buildPackage(stagingDir: string, config: PackConfig, log: LogFn, 
         afterPack: async ({ appOutDir }) => {
           packaged = true
           report('Electron 准备及 ASAR 归档')
-          appDir = appOutDir
           const root = join(appOutDir, 'resources')
+          const stable = base || await timed(log, '准备独立基础资源', () => collectBase(root, baseDir, isWindows, level))
+          if (!base && !signing) await timed(log, '缓存基础资源', () => saveBase(stableKey, stable))
+            .catch(error => log('无法保存基础资源缓存：' + error))
+          const framework = shell || await timed(log, '准备 Electron 基础文件', () =>
+            collectShell(appOutDir, shellDir, isWindows, level))
+          const runtimes = environment || await timed(log, '准备独立运行时', () =>
+            collectRuntime(stagingDir, runtimeDir, isWindows, level))
+          if (!signing) {
+            if (!shell) await saveBase(shellKey, framework).catch(error => log('无法缓存 Electron：' + error))
+            if (!environment) await saveBase(runtimeKey, runtimes).catch(error => log('无法缓存运行时：' + error))
+          }
           // Linux 窗口和托盘仍从 resources 读取 PNG。
           if (!isWindows) {
             await copyFile(join(stagingDir, 'icon.png'), join(root, 'icon.png'))
@@ -137,18 +162,20 @@ async function buildPackage(stagingDir: string, config: PackConfig, log: LogFn, 
           const runtime = join(root, 'runtime')
           await mkdir(join(runtime, 'cli'), { recursive: true })
           await mkdir(join(runtime, 'bin'), { recursive: true })
-          // staging 与输出目录同卷，直接移动已准备好的目录，避免逐个复制大文件。
-          await rename(join(stagingDir, 'resources', 'primary-runtime'), join(runtime, 'primary-runtime'))
+          // 依赖目录由独立运行时提供，runtime.json 随 DSH 版本变化。
+          await mkdir(join(runtime, 'primary-runtime'), { recursive: true })
+          await copyFile(join(stagingDir, 'resources/primary-runtime/runtime.json'), join(runtime, 'primary-runtime/runtime.json'))
           await rename(join(stagingDir, 'plugin-launcher.js'), join(runtime, 'cli', 'plugin-launcher.js'))
           await writeFile(join(runtime, 'versions.json'), JSON.stringify({
             schemaVersion: 1, node: config.nodePackages, pnpm: config.pnpmVersion, python: config.pythonVersion
           }, null, 2))
           if (isWindows) {
             await writeFile(join(runtime, 'bin', 'node.cmd'), '@"%~dp0..\\primary-runtime\\dependencies\\node\\bin\\node.exe" %*\r\n')
-            if (!signing) await applyIcon(join(appOutDir, 'DeepSeek Harness.exe'), icon, config.productVersion)
-            report('运行时及图标处理')
+            if (!signing) await timed(log, '写入主程序图标和版本', () =>
+              applyIcon(join(appOutDir, 'DeepSeek Harness.exe'), icon, config.productVersion))
             phase('manifest')
-            await timed(log, '生成卸载清单', () => writeManifest(appOutDir, stagingDir))
+            await includeBase(stagingDir, { base: stable, shell: framework, runtime: runtimes })
+            await timed(log, '生成卸载清单', () => writeManifest(appOutDir, stagingDir, [...stable.paths, ...framework.paths, ...runtimes.paths]))
           }
           start = performance.now()
           phase('compress')
@@ -166,7 +193,8 @@ async function buildPackage(stagingDir: string, config: PackConfig, log: LogFn, 
           maintainer: 'AngelUnseen <AngelUnseen@users.noreply.github.com>',
           afterInstall: join(stagingDir, 'deb-postinstall.sh'),
           afterRemove: join(stagingDir, 'deb-postremove.sh'),
-          fpm: ['--before-install', join(stagingDir, 'deb-preinstall.sh')]
+          fpm: ['--before-install', join(stagingDir, 'deb-preinstall.sh'),
+            ...[baseDir, runtimeDir, join(shellDir, 'payload')].map(dir => resolve(dir) + '/=/opt/DeepSeek Harness')]
         },
         nsis: {
           differentialPackage: false,
@@ -182,17 +210,15 @@ async function buildPackage(stagingDir: string, config: PackConfig, log: LogFn, 
         }
       }
     })
-    const execute = () => isWindows
-      ? monitorWindowsOutput(workOutput, log, phase, () =>
-        archive ? run() : withAsarPrefetch(stagingDir, log, phase, run))
-      : run()
+    const assemble = () => base ? run() : withAsarPrefetch(stagingDir, log, phase, run, true)
+    const execute = () => isWindows ? monitorWindowsOutput(workOutput, log, phase, assemble) : assemble()
     let results: Awaited<ReturnType<typeof build>>
     try {
       results = await timed(log, 'electron-builder', execute, !isWindows)
     } catch (error) {
       // 预下载失败后由 electron-builder 自行下载，网络抖动时可能直接失败。
       // 此时尚未进入 afterPack，组装目录完整，补做预下载并清理输出后重试一次。
-      if (!isWindows || archive || packaged || !toolsFailed) throw error
+      if (!isWindows || packaged || !toolsFailed) throw error
       const reason = (error instanceof Error ? error.message : String(error)).split('\n')[0].slice(0, 200)
       log('Windows 打包失败，补做预下载后重试一次：' + reason)
       await rm(workOutput, { recursive: true, force: true, maxRetries: 3 })
@@ -213,11 +239,6 @@ async function buildPackage(stagingDir: string, config: PackConfig, log: LogFn, 
     start = performance.now()
     await saveInstaller(result, target, false)
     report('保存安装包')
-    if (snapshot && appDir && !archive) {
-      const source = appDir
-      await timed(log, '保存预构建应用', () => publish(snapshot, file => archiveTree(source, file, '.')))
-        .catch(error => log('无法保存预构建应用：' + error))
-    }
     return [target]
   } finally {
     await tools
@@ -279,7 +300,7 @@ async function applyIcon(file: string, icon: string, version: string) {
 }
 
 // 卸载清单嵌入卸载器，目录只做非递归清理，保留安装后新增的文件。
-async function writeManifest(root: string, stagingDir: string) {
+export async function writeManifest(root: string, stagingDir: string, paths: string[]) {
   const files: string[] = []
   const dirs: string[] = []
   const entries = await readdir(root, { recursive: true, withFileTypes: true })
@@ -290,6 +311,11 @@ async function writeManifest(root: string, stagingDir: string) {
     }
     if (entry.isDirectory()) dirs.push('D' + path)
     else files.push('F' + path)
+  }
+  const seen = new Set(dirs)
+  for (const path of paths) {
+    if (path.startsWith('F')) files.push(path)
+    else if (!seen.has(path)) { dirs.push(path); seen.add(path) }
   }
   dirs.sort((a, b) => b.length - a.length)
   await writeFile(join(stagingDir, 'installed-files.txt'), [...files, ...dirs, ''].join('\r\n'), 'utf16le')
@@ -312,20 +338,34 @@ export async function adaptWorkspacePicker(dir: string, log: LogFn) {
   log('Windows 工作区使用 Electron 目录选择器')
 }
 
+async function downloadHashes(dir: string) {
+  const download = join(dir, '_download')
+  const files = (await readdir(download)).sort()
+  return Promise.all(files.map(async name => [name, await digest(join(download, name))] as const))
+}
+
+export function runtimeId(downloads: ReadonlyArray<readonly [string, string]>, windows: boolean, level: string) {
+  const runtime = downloads.filter(([name]) => name !== 'dsh.tgz')
+  return '运行时:' + key('runtime-v2', windows, process.arch, windows ? level : '', runtime)
+}
+
 // 归档规则、Electron 版本或运行时加工逻辑改变时同步更新版本。
-export async function snapshotId(dir: string, dependencies: string, windows = true) {
+export async function snapshotId(dir: string, dependencies: string, windows = true, downloads?: Awaited<ReturnType<typeof downloadHashes>>) {
   const inputs = [
     ...(windows ? [] : ['update-launcher.sh', 'deb-update.sh']),
-    'package.json', 'main.js', 'runtime.cjs', 'data-dir.cjs', 'web-supervisor.cjs', 'session-reporter.cjs', 'no-official-account.yml', 'updater.cjs', 'update-launcher.ps1', 'about.html', 'about-preload.js', 'workspace-picker.cjs', 'password-store.cjs', 'shortcuts-store.cjs', 'shortcuts-protocol.cjs', 'index.html', 'login.html', 'gate.css', 'login-preload.js',
+    'package.json', 'main.js', 'runtime.cjs', 'data-dir.cjs', 'web-supervisor.cjs', 'session-reporter.cjs', 'no-official-account.yml', 'updater.cjs', 'update-launcher.ps1', 'auto-update.cjs', 'update-notice.html', 'update-notice-preload.js', 'about.html', 'about-preload.js', 'workspace-picker.cjs', 'password-store.cjs', 'shortcuts-store.cjs', 'shortcuts-protocol.cjs', 'index.html', 'login.html', 'gate.css', 'login-preload.js',
     'workspace-preload.js', 'icon.png', 'icon.ico', 'tray.ico', 'app-config.json', 'plugin-launcher.js',
-    'resources/primary-runtime/runtime.json',
-    ...(await readdir(join(dir, '_download'))).sort().map(file => '_download/' + file)
+    'resources/primary-runtime/runtime.json'
   ]
   const hashes = []
   for (const file of inputs) hashes.push(await digest(join(dir, file)))
+  for (const [name, hash] of downloads ?? await downloadHashes(dir)) {
+    inputs.push('_download/' + name)
+    hashes.push(hash)
+  }
   const platform = windows ? 'win' : 'linux'
   const prefix = windows ? 'Windows 预构建应用:' : '方德应用:'
-  return prefix + key(electronVersion + '-' + platform + '-x64-v3', dependencies, inputs, hashes)
+  return prefix + key(electronVersion + '-' + platform + '-x64-v4', dependencies, inputs, hashes)
 }
 
 async function saveInstaller(source: string, target: string, cached: boolean) {
@@ -352,6 +392,6 @@ export async function installerCacheId(dir: string, config: PackConfig, appKey: 
     : ['deb-preinstall.sh', 'deb-postinstall.sh', 'deb-postremove.sh']
   const hashes = await Promise.all(scripts.map(file => digest(join(dir, file))))
   const inputs = Object.entries(config).filter(([name]) => name !== 'outputDir').sort()
-  return '最终安装包:' + key('installer-v1', appKey, inputs, hashes,
+  return '最终安装包:' + key(config.packageType === 'fangde-deb' ? 'installer-deb-v2' : 'installer-layers-v1', appKey, inputs, hashes,
     require('electron-builder/package.json').version, process.env.ELECTRON_BUILDER_COMPRESSION_LEVEL)
 }

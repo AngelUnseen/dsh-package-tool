@@ -5,7 +5,7 @@ import { inventory } from './cache-inventory'
 export async function manageCaches(selected: string[]): Promise<CacheReport> {
   const report = await inventory(selected)
   if (process.platform !== 'win32') return report
-  const ids = selected.filter(id => /^docker:(materials|deps|app|installer|electron|tools|npm)$/.test(id))
+  const ids = selected.filter(id => /^docker:(materials|shell|runtime|deps|app|installer|electron|tools|npm)$/.test(id))
   try {
     // 不创建卷、不拉取镜像。仅清理本工具用于方德构建的命名卷。
     const volumes: string[] = []

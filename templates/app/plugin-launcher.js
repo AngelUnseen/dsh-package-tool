@@ -8,7 +8,7 @@ const pnpmCli = path.join(process.env.DSH_PRIMARY_RUNTIME, 'dependencies', 'pnpm
 
 async function main() {
   if (process.platform === 'win32' && process.send) {
-    process.dshPickDirectory = require(path.join(resourcesDir, '..', 'workspace-picker.cjs')).pick
+    process.dshPickDirectory = require(path.join(resourcesDir, '..', '..', 'app.asar', 'workspace-picker.cjs')).pick
   }
   const { runCli } = await import(pathToFileURL(dshBin).href)
   const env = {

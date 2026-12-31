@@ -197,7 +197,7 @@ test('关于弹窗展示版本和平台，复制信息不包含鉴权配置，Wi
   assert.match(about, /复制版本信息/)
   assert.match(about, /ok.hidden = params.get\('updates'\) !== '1'/)
   const source = main.slice(main.indexOf('const debUpdate ='), main.indexOf('const host =')) +
-    main.slice(main.indexOf('function aboutDetails()'), main.indexOf('let updateWindow'))
+    main.slice(main.indexOf('function aboutDetails()'), main.indexOf('const noticeFile ='))
   for (const platform of ['win32', 'linux']) {
     const handlers = {}
     const register = (name, callback) => { handlers[name] = callback }
@@ -404,4 +404,77 @@ test('工作台换肤同步原生主题，关于与检查更新弹窗随之深�
   syncTheme({ ok: true }, true)
   syncTheme({ ok: true }, true)
   assert.deepEqual(calls, ['dark'])
+})
+
+test('自动发现更新提示由主进程覆盖层管理，仅传版本文本并校验来源与动作', () => {
+  const main = readFileSync(require.resolve('../templates/app/main.js'), 'utf8')
+  const html = readFileSync(require.resolve('../templates/app/update-notice.html'), 'utf8')
+  const preload = readFileSync(require.resolve('../templates/app/update-notice-preload.js'), 'utf8')
+
+  // workspace-preload.js 仅在 customCaption 启用时加载；提示覆盖层不依赖渲染层桥。
+  assert.match(main, /\.\.\.\(customCaption && \{ preload: path\.join\(__dirname, 'workspace-preload\.js'\) \}\)/)
+  assert.match(html, /default-src 'none'/)
+  assert.match(html, /getElementById\('version'\)\.textContent/)
+  assert.match(html, /发现新版本 v<span id="version"><\/span>/)
+  assert.match(html, /更新完成后将自动重启应用，请先保存工作/)
+  assert.match(html, /id="install"[^>]*>立即更新</)
+  assert.match(html, /id="later"[^>]*>稍后提醒</)
+  assert.match(html, /id="close"[^>]*aria-label="关闭"/)
+  assert.match(html, /prefers-color-scheme: dark/)
+  assert.match(html, /width: 100%; height: 100%/)
+  assert.doesNotMatch(html, /downloadUrl|sha256|innerHTML/)
+  assert.match(preload, /noticeApi/)
+  assert.match(preload, /'update-notice:action'/)
+  assert.doesNotMatch(preload, /downloadUrl|sha256|downloadInstaller/)
+
+  assert.match(main, /createAutoUpdateScheduler\(\{/)
+  assert.match(main, /stateFile: path\.join\(dataDir, 'auto-update-state\.json'\)/)
+  assert.match(main, /queryUpdate\(\)/)
+  assert.match(main, /autoUpdate\?\.refresh\(info\)/)
+  assert.match(main, /autoUpdate\?\.snooze\(shownVersion\)/)
+  assert.match(main, /autoUpdate\?\.setPaused\(true\)/)
+  assert.match(main, /finally \{\s*autoUpdate\?\.setPaused\(false\)/)
+  assert.match(main, /powerMonitor\.on\('resume', onPowerResume\)/)
+  assert.match(main, /powerMonitor\.off\('resume', onPowerResume\)/)
+  assert.match(main, /win\.on\('resize', layoutNotice\)/)
+  assert.match(main, /win\.once\('hide', closeUpdateNotice\)/)
+  assert.match(main, /win\.once\('closed', closeUpdateNotice\)/)
+  assert.match(main, /const NOTICE_WIDTH = 320/)
+  assert.match(main, /const NOTICE_HEIGHT = 132/)
+  assert.match(main, /const NOTICE_MARGIN = 16/)
+  assert.match(main, /const NOTICE_TOP = 40 \+ NOTICE_MARGIN/)
+  assert.match(main, /width: cardWidth,\s*height: NOTICE_HEIGHT/)
+  assert.match(main, /event\.senderFrame\.url\.startsWith\(noticeUrl \+ '\?'\)/)
+  // 提示隐藏/恢复与更高版本刷新：展示层不丢失已发现状态，同版本不重复重建。
+  assert.match(main, /if \(noticeVersion === normalized\) return/)
+  assert.match(main, /noticeVersion = normalized/)
+  assert.match(main, /function closeAbout\(\) \{[\s\S]*?autoUpdate\?\.onDisplayable\(\)/)
+  assert.match(main, /autoUpdate\?\.clear\(\)/)
+  assert.match(main, /async function confirmAndInstallNotice\(version\)/)
+  assert.match(main, /if \(initialInfo\) await install\(\)/)
+
+  const source = main.slice(main.indexOf('function setupNoticeIpc()'), main.indexOf('let updateWindow'))
+  const handlers = {}
+  const calls = []
+  const mainFrame = { url: 'file:///update-notice.html?version=1.2.4' }
+  const contents = { isDestroyed: () => false, mainFrame }
+  vm.runInNewContext(source + '\nsetupNoticeIpc()', {
+    ipcMain: { on: (channel, callback) => { handlers[channel] = callback } },
+    noticeView: { webContents: contents },
+    noticeUrl: 'file:///update-notice.html',
+    noticeVersion: '1.2.4',
+    autoUpdate: { snooze: version => calls.push(['snooze', version]) },
+    confirmAndInstallNotice: version => { calls.push(['install', version]); return Promise.resolve() },
+    log: () => {}
+  })
+  const event = { sender: contents, senderFrame: mainFrame }
+  handlers['update-notice:action']({ ...event, sender: {} }, 'later')
+  handlers['update-notice:action']({ ...event, senderFrame: { url: 'https://evil.example' } }, 'later')
+  handlers['update-notice:action'](event, 'view')
+  assert.deepEqual(calls, [])
+  handlers['update-notice:action'](event, 'later')
+  handlers['update-notice:action'](event, 'close')
+  assert.deepEqual(calls, [['snooze', '1.2.4'], ['snooze', '1.2.4']])
+  handlers['update-notice:action'](event, 'install')
+  assert.deepEqual(calls.at(-1), ['install', '1.2.4'])
 })

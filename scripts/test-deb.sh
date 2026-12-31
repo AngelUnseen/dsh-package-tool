@@ -44,6 +44,10 @@ grep -Fx 'Name=DeepSeek Harness' "$desktop"
 grep -Fx "Exec=\"$exe\" %U" "$desktop"
 grep -Fx 'Icon=/opt/DeepSeek Harness/resources/icon.png' "$desktop"
 [[ -s '/opt/DeepSeek Harness/resources/icon.png' ]]
+if dpkg-query -L "$pkg" | grep -E '^/usr/share/icons/hicolor/.+/apps/DeepSeek Harness\.png$'; then
+  echo 'DEB 不应额外写入系统图标主题' >&2
+  exit 1
+fi
 [[ -x $exe ]]
 [[ $(stat -c '%a' "$exe") == 755 ]]
 runtime="$(dirname "$exe")/resources/runtime/primary-runtime"
